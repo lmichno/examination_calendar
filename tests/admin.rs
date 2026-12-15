@@ -26,7 +26,10 @@ impl Env {
         c.env("DATABASE_PATH", self.db_path())
             .env_remove("ICS_URL")
             .env_remove("PORT")
-            .env_remove("TZ_NAME");
+            .env_remove("TZ_NAME")
+            .env_remove("SYNC_INTERVAL")
+            .env_remove("PUBLIC_URL")
+            .env_remove("SITE_TITLE");
         c
     }
 
@@ -244,7 +247,7 @@ fn serve_without_ics_url_fails() {
     e.cmd()
         .arg("serve")
         .assert()
-        .failure()
+        .code(2)
         .stderr(predicate::str::contains("ICS_URL"));
 }
 
@@ -252,4 +255,159 @@ fn serve_without_ics_url_fails() {
 fn healthcheck_fails_when_nothing_listens() {
     let e = Env::new();
     e.cmd().env("PORT", "1").arg("healthcheck").assert().code(1);
+}
+
+#[test]
+fn healthcheck_bad_config_exits_1() {
+    let e = Env::new();
+    e.cmd()
+        .env("PORT", "abc")
+        .arg("healthcheck")
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn event_edit_date_with_end_time_uses_new_date() {
+    let e = Env::new();
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "A",
+        "--date",
+        "2027-01-14",
+        "--time",
+        "10:00",
+        "--end-time",
+        "12:00",
+    ])
+    .success();
+    e.admin(&[
+        "event",
+        "edit",
+        "1",
+        "--date",
+        "2027-01-20",
+        "--end-time",
+        "13:00",
+    ])
+    .success();
+    let v = e.json(&["list", "--all", "--json"]);
+    assert_eq!(v["entries"][0]["starts_at"], "2027-01-20T09:00:00Z");
+    assert_eq!(v["entries"][0]["ends_at"], "2027-01-20T12:00:00Z");
+}
+
+#[test]
+fn event_edit_date_keeps_duration() {
+    let e = Env::new();
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "A",
+        "--date",
+        "2027-01-14",
+        "--time",
+        "10:00",
+        "--end-date",
+        "2027-01-15",
+        "--end-time",
+        "12:00",
+    ])
+    .success();
+    e.admin(&["event", "edit", "1", "--date", "2027-01-20"])
+        .success();
+    let v = e.json(&["list", "--all", "--json"]);
+    assert_eq!(v["entries"][0]["starts_at"], "2027-01-20T09:00:00Z");
+    assert_eq!(v["entries"][0]["ends_at"], "2027-01-21T11:00:00Z");
+
+    // Same-day timed and all-day events also keep their span.
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "B",
+        "--date",
+        "2027-02-01",
+        "--end-date",
+        "2027-02-03",
+    ])
+    .success();
+    e.admin(&["event", "edit", "2", "--date", "2027-02-10"])
+        .success();
+    let v = e.json(&["list", "--all", "--json"]);
+    let b = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["title"] == "B")
+        .unwrap();
+    assert_eq!(b["starts_at"], "2027-02-09T23:00:00Z");
+    assert_eq!(b["ends_at"], "2027-02-12T23:00:00Z");
+}
+
+#[test]
+fn list_hides_yesterdays_all_day_event() {
+    let e = Env::new();
+    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    e.admin(&["event", "add", "--title", "Wczoraj", "--date", &yesterday])
+        .success();
+    e.admin(&["event", "add", "--title", "Dzis", "--date", &today])
+        .success();
+    let v = e.json(&["list", "--json"]);
+    let titles: Vec<_> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["title"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!titles.contains(&"Wczoraj".to_string()), "{titles:?}");
+    assert!(titles.contains(&"Dzis".to_string()), "{titles:?}");
+}
+
+#[test]
+fn dst_gap_time_is_rejected() {
+    let e = Env::new();
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "A",
+        "--date",
+        "2027-03-28",
+        "--time",
+        "02:30",
+    ])
+    .code(2);
+}
+
+#[test]
+fn announce_until_across_dst() {
+    let e = Env::new();
+    e.admin(&["announce", "add", "x", "--until", "2027-03-28"])
+        .success();
+    let v = e.json(&["list", "--json"]);
+    assert_eq!(v["announcements"][0]["ends_at"], "2027-03-28T22:00:00Z");
+}
+
+#[test]
+fn all_day_end_date_is_exclusive() {
+    let e = Env::new();
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "A",
+        "--date",
+        "2027-01-14",
+        "--end-date",
+        "2027-01-16",
+    ])
+    .success();
+    let v = e.json(&["list", "--all", "--json"]);
+    assert_eq!(v["entries"][0]["ends_at"], "2027-01-16T23:00:00Z");
 }

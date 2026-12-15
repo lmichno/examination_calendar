@@ -215,6 +215,7 @@ fn opt_time(s: &Option<String>) -> Res<Option<NaiveTime>> {
 fn to_utc(d: NaiveDate, t: NaiveTime, tz: Tz) -> Res<DateTime<Utc>> {
     match tz.from_local_datetime(&d.and_time(t)) {
         LocalResult::Single(x) => Ok(x.to_utc()),
+        // Autumn repeated hour: take the earlier (summer time) instance, like `.earliest()`.
         LocalResult::Ambiguous(first, _) => Ok(first.to_utc()),
         LocalResult::None => invalid(format!("Godzina {d} {t} nie istnieje (zmiana czasu)")),
     }
@@ -345,7 +346,7 @@ fn list(db: &Db, tz: Tz, now: DateTime<Utc>, all: bool, json: bool) -> Res<()> {
     let mut entries = agenda::merge(&google, &extras, &notes);
     if !all {
         let from = today_start(now, tz)?;
-        entries.retain(|e| e.ends_at.unwrap_or(e.starts_at) >= from);
+        entries.retain(|e| e.effective_end(tz) > from);
     }
     let orphans = agenda::orphan_notes(&notes, &google);
     if json {
@@ -407,7 +408,7 @@ fn google(db: &Db, tz: Tz, now: DateTime<Utc>, from: Option<String>, json: bool)
     let mut events: Vec<GoogleEvent> = db
         .google_events()?
         .into_iter()
-        .filter(|e| e.ends_at.unwrap_or(e.starts_at) >= from)
+        .filter(|e| agenda::effective_end(e.starts_at, e.ends_at, e.all_day, tz) > from)
         .collect();
     events.sort_by_key(|e| e.starts_at);
     if json {
@@ -497,23 +498,40 @@ fn event(db: &Db, tz: Tz, c: EventCmd) -> Res<()> {
             let all_day = time.is_none();
             let starts_at = to_utc(date, time.unwrap_or(NaiveTime::MIN), tz)?;
             let (end_date, end_time) = (opt_date(&a.end_date)?, opt_time(&a.end_time)?);
+            let old_date = cur_start.date_naive();
+            let delta = (date - old_date).num_days();
+            let cur_end = cur.ends_at.map(|e| e.with_timezone(&tz));
+            // Last local day covered by the old end (all-day ends are exclusive).
+            let cur_end_date = cur_end.and_then(|e| {
+                if cur.all_day {
+                    e.date_naive().checked_sub_days(Days::new(1))
+                } else {
+                    Some(e.date_naive())
+                }
+            });
+            let shift = |d: NaiveDate| -> Res<NaiveDate> {
+                d.checked_add_signed(chrono::Duration::days(delta))
+                    .ok_or_else(|| CliError::Invalid("Data poza zakresem".into()))
+            };
             let ends_at = if end_date.is_some() || end_time.is_some() {
-                let cur_end = cur.ends_at.map(|e| e.with_timezone(&tz));
-                let cur_end_date = cur_end.and_then(|e| {
-                    if cur.all_day {
-                        e.date_naive().checked_sub_days(Days::new(1))
-                    } else {
-                        Some(e.date_naive())
-                    }
-                });
                 let cur_end_time = cur_end.filter(|_| !cur.all_day).map(|e| e.time());
-                compute_end(
-                    date,
-                    all_day,
-                    end_date.or(cur_end_date),
-                    end_time.or(cur_end_time),
-                    tz,
-                )?
+                let eff_end_date = match (end_date, cur_end_date) {
+                    (Some(d), _) => Some(d),
+                    // Timed, `--end-time` alone or a same-day event: same day as the new start.
+                    (None, Some(ced)) if !all_day && (end_time.is_some() || ced == old_date) => {
+                        Some(date)
+                    }
+                    // Otherwise keep the old span: move the end with the start.
+                    (None, Some(ced)) => Some(shift(ced)?),
+                    (None, None) => None,
+                };
+                compute_end(date, all_day, eff_end_date, end_time.or(cur_end_time), tz)?
+            } else if delta != 0 {
+                // Only the date moved: keep the duration in calendar days and the end wall time.
+                match cur_end {
+                    Some(e) => Some(to_utc(shift(e.date_naive())?, e.time(), tz)?),
+                    None => None,
+                }
             } else {
                 cur.ends_at
             };

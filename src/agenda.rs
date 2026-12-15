@@ -25,23 +25,32 @@ pub struct Entry {
     pub notes: Vec<String>,
 }
 
+/// End used for "upcoming" and for intersecting grid days (exclusive).
+pub fn effective_end(
+    start: DateTime<Utc>,
+    ends_at: Option<DateTime<Utc>>,
+    all_day: bool,
+    tz: Tz,
+) -> DateTime<Utc> {
+    match ends_at {
+        Some(e) => e,
+        // Next local midnight, so DST days (23 h / 25 h) stay one day.
+        None if all_day => start
+            .with_timezone(&tz)
+            .date_naive()
+            .checked_add_days(Days::new(1))
+            .map(|d| day_start(d, tz))
+            .unwrap_or(start),
+        None => start
+            .checked_add_signed(Duration::hours(1))
+            .unwrap_or(start),
+    }
+}
+
 impl Entry {
     /// End used for "upcoming" and for intersecting grid days (exclusive).
-    fn effective_end(&self, tz: Tz) -> DateTime<Utc> {
-        let start = self.starts_at;
-        match self.ends_at {
-            Some(e) => e,
-            // Next local midnight, so DST days (23 h / 25 h) stay one day.
-            None if self.all_day => start
-                .with_timezone(&tz)
-                .date_naive()
-                .checked_add_days(Days::new(1))
-                .map(|d| day_start(d, tz))
-                .unwrap_or(start),
-            None => start
-                .checked_add_signed(Duration::hours(1))
-                .unwrap_or(start),
-        }
+    pub fn effective_end(&self, tz: Tz) -> DateTime<Utc> {
+        effective_end(self.starts_at, self.ends_at, self.all_day, tz)
     }
 }
 

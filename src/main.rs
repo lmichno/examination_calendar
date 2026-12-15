@@ -36,7 +36,12 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Błąd konfiguracji: {e:#}");
-            return ExitCode::from(2);
+            // Docker reserves exit code 2 for healthchecks: only 0 or 1 there.
+            return ExitCode::from(if matches!(cli.command, Command::Healthcheck) {
+                1
+            } else {
+                2
+            });
         }
     };
     match cli.command {
@@ -84,14 +89,16 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
         )
         .init();
 
+    // Signal handlers first, so a SIGTERM during startup is not lost.
+    let shutdown = ShutdownSignals::install();
     let url = cfg.ics_url.clone().context("ICS_URL is required")?;
     let db = Arc::new(Mutex::new(
         Db::open(&cfg.database_path).context("opening database")?,
     ));
     let metrics = Arc::new(Metrics::default());
-    tokio::spawn(Syncer::new(url, db.clone(), metrics.clone()).run(cfg.sync_interval));
 
     let port = cfg.port;
+    let sync_interval = cfg.sync_interval;
     let state = AppState {
         db,
         cfg: Arc::new(cfg),
@@ -101,32 +108,52 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("binding 0.0.0.0:{port}"))?;
+    tokio::spawn(Syncer::new(url, state.db.clone(), state.metrics.clone()).run(sync_interval));
     tracing::info!(port, "listening");
     axum::serve(listener, web::router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown.wait())
         .await?;
     tracing::info!("shutdown complete");
     Ok(())
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+struct ShutdownSignals {
     #[cfg(unix)]
-    let term = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut s) => {
-                s.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
+    term: Option<tokio::signal::unix::Signal>,
+}
+
+impl ShutdownSignals {
+    fn install() -> Self {
+        #[cfg(unix)]
+        {
+            let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .inspect_err(|e| tracing::warn!(error = %e, "cannot install SIGTERM handler"))
+                .ok();
+            ShutdownSignals { term }
         }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        () = ctrl_c => {},
-        () = term => {},
+        #[cfg(not(unix))]
+        ShutdownSignals {}
+    }
+
+    async fn wait(self) {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let term = async {
+            match self.term {
+                Some(mut s) => {
+                    s.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! {
+            () = ctrl_c => {},
+            () = term => {},
+        }
     }
 }
 
