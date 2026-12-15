@@ -28,7 +28,7 @@ Logi: JSON na stdout. Endpointy: `/`, `/calendar.ics`, `/healthz`, `/metrics`.
 ## Rozwój lokalny
 
 ```bash
-ICS_URL=<adres kanału> DATABASE_PATH=./dev.db cargo run -- serve
+ICS_URL=https://example.com/basic.ics DATABASE_PATH=./dev.db cargo run -- serve
 cargo test --locked
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 ```

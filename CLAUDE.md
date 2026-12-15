@@ -11,7 +11,7 @@ Spec: `docs/superpowers/specs/2026-12-15-terminy-design.md`.
 - Cargo lokalnie tylko w WSL:
 
 ```bash
-MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 bash -lc 'cd /mnt/c/Users/Lukasz/Documents/GitHub/examination_calendar && CARGO_TARGET_DIR=$HOME/target/terminy cargo test --locked'
+MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 bash -lc 'cd /mnt/c/<ścieżka>/examination_calendar && CARGO_TARGET_DIR=$HOME/target/terminy cargo test --locked'
 ```
 
 - Brak Dockera lokalnie: build obrazu weryfikuje CI na PR.
@@ -30,7 +30,7 @@ ssh vps 'sudo terminy backup /data/manual-<YYYY-MM-DD>.db'  # przed hurtowymi zm
 ```
 
 - Dopiski przypina się do UID zdarzenia Google, własne terminy to `event add`.
-- Nie czytaj `app.env` ani środowiska kontenera (`ICS_URL` jest poza repo, w zmiennych środowiska GitHub `production`).
+- Nie czytaj `app.env` ani środowiska kontenera (`ICS_URL` siedzi w zmiennych środowiska GitHub `production`, żeby kanał dało się zmienić bez commita; sam kanał jest publiczny).
 
 ## Obraz i wdrożenie
 

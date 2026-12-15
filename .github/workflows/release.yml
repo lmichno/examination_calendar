@@ -68,13 +68,17 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          trap 'rm -f key known_hosts app.env' EXIT
+          for v in "$ICS_URL" "$PUBLIC_URL" "$SITE_TITLE"; do
+            case "$v" in *$'\n'*|*$'\r'*) echo "newline in app.env value" >&2; exit 1;; esac
+          done
           printf '%s\n' "$DEPLOY_SSH_KEY" > key
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > known_hosts
           printf 'IMAGE_TAG=%s\nICS_URL=%s\nPUBLIC_URL=%s\nSITE_TITLE=%s\n' \
             "$GITHUB_SHA" "$ICS_URL" "$PUBLIC_URL" "$SITE_TITLE" > app.env
           ssh -i key -o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o IdentitiesOnly=yes -o ConnectTimeout=20 \
             -p "$DEPLOY_PORT" "deploy-terminy@$DEPLOY_HOST" prod < app.env
-          rm -f key known_hosts app.env
 
   release:
     needs: deploy
