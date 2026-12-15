@@ -1,7 +1,7 @@
 //! Pure presentation logic: merge, announcements, countdown, list and month views.
 
 use crate::model::{Announcement, ExtraEvent, GoogleEvent, Note};
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Serialize;
 
@@ -27,11 +27,20 @@ pub struct Entry {
 
 impl Entry {
     /// End used for "upcoming" and for intersecting grid days (exclusive).
-    fn effective_end(&self) -> DateTime<Utc> {
+    fn effective_end(&self, tz: Tz) -> DateTime<Utc> {
+        let start = self.starts_at;
         match self.ends_at {
             Some(e) => e,
-            None if self.all_day => self.starts_at + Duration::days(1),
-            None => self.starts_at + Duration::hours(1),
+            // Next local midnight, so DST days (23 h / 25 h) stay one day.
+            None if self.all_day => start
+                .with_timezone(&tz)
+                .date_naive()
+                .checked_add_days(Days::new(1))
+                .map(|d| day_start(d, tz))
+                .unwrap_or(start),
+            None => start
+                .checked_add_signed(Duration::hours(1))
+                .unwrap_or(start),
         }
     }
 }
@@ -52,7 +61,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 fn month_name(month: u32) -> &'static str {
-    MONTHS[(month as usize - 1) % 12]
+    MONTHS[(month as usize).saturating_sub(1) % 12]
 }
 
 fn capitalize(s: &str) -> String {
@@ -163,7 +172,7 @@ pub fn list_view(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> ListView {
     let mut upcoming: Vec<Group> = Vec::new();
     let mut past: Vec<Entry> = Vec::new();
     for e in sorted {
-        if e.effective_end() <= now {
+        if e.effective_end(tz) <= now {
             past.push(e);
             continue;
         }
@@ -183,7 +192,11 @@ pub fn list_view(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> ListView {
             }),
         }
     }
-    past.reverse();
+    past.sort_by(|a, b| {
+        b.starts_at
+            .cmp(&a.starts_at)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     ListView { upcoming, past }
 }
 
@@ -220,8 +233,8 @@ fn day_start(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     date.and_hms_opt(0, 0, 0).expect("valid time").and_utc()
 }
 
-fn intersects(e: &Entry, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
-    let end = e.effective_end();
+fn intersects(e: &Entry, from: DateTime<Utc>, to: DateTime<Utc>, tz: Tz) -> bool {
+    let end = e.effective_end(tz);
     if end <= e.starts_at {
         e.starts_at >= from && e.starts_at < to
     } else {
@@ -237,9 +250,17 @@ pub fn month_grid(
     tz: Tz,
 ) -> MonthGrid {
     let today = now.with_timezone(&tz).date_naive();
-    let first = NaiveDate::from_ymd_opt(year, month, 1)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid"));
-    let (year, month) = (first.year(), first.month());
+    let in_range = |y: i32, m: u32| (1970..=9999).contains(&y) && (1..=12).contains(&m);
+    let (year, month) = if in_range(year, month) {
+        (year, month)
+    } else if in_range(today.year(), today.month()) {
+        (today.year(), today.month())
+    } else {
+        (1970, 1)
+    };
+    // Year 1970..=9999 and month 1..=12 are guaranteed here, so all date
+    // arithmetic below stays far from chrono's range limits.
+    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("guarded year and month");
     let (py, pm) = if month == 1 {
         (year - 1, 12)
     } else {
@@ -272,7 +293,7 @@ pub fn month_grid(
                     today: date == today,
                     entries: sorted
                         .iter()
-                        .filter(|e| intersects(e, from, to))
+                        .filter(|e| intersects(e, from, to, tz))
                         .cloned()
                         .collect(),
                 }
@@ -512,5 +533,88 @@ mod tests {
         let l = list_view(&es, now(), Warsaw);
         let n: usize = l.upcoming.iter().map(|g| g.entries.len()).sum();
         assert_eq!(n, 2);
+    }
+
+    fn all_day_no_end(uid: &str, start: DateTime<Utc>) -> Entry {
+        let mut g = gev(uid, None, uid, start);
+        g.all_day = true;
+        entry_from(g)
+    }
+
+    fn entry_from(g: GoogleEvent) -> Entry {
+        merge(&[g], &[], &[]).remove(0)
+    }
+
+    fn keys_on(g: &MonthGrid, month: u32, day: u32) -> Vec<String> {
+        g.weeks
+            .iter()
+            .flatten()
+            .find(|d| d.date.month() == month && d.date.day() == day)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.key.clone())
+            .collect()
+    }
+
+    #[test]
+    fn month_grid_extreme_year_falls_back() {
+        for (y, m) in [(262142, 12), (-5, 1), (2027, 0), (2027, 13), (i32::MAX, 12)] {
+            let g = month_grid(&[], y, m, now(), Warsaw);
+            assert_eq!((g.year, g.month), (2027, 1));
+            assert_eq!(g.title, "Styczeń 2027");
+        }
+        assert_eq!(month_name(0), "styczeń");
+    }
+
+    #[test]
+    fn all_day_without_end_on_spring_dst_is_one_day() {
+        // 2027-03-28 has 23 h; local midnight = 2027-03-27T23:00Z.
+        let e = all_day_no_end("s", utc(2027, 3, 27, 23, 0));
+        let g = month_grid(std::slice::from_ref(&e), 2027, 3, now(), Warsaw);
+        assert_eq!(keys_on(&g, 3, 28), ["s"]);
+        assert!(keys_on(&g, 3, 29).is_empty());
+        // 23:30 local on the 28th (CEST, 21:30Z): still upcoming; 00:30 local on 29th: past.
+        let v = list_view(std::slice::from_ref(&e), utc(2027, 3, 28, 21, 30), Warsaw);
+        assert_eq!((v.upcoming.len(), v.past.len()), (1, 0));
+        let v = list_view(std::slice::from_ref(&e), utc(2027, 3, 28, 22, 30), Warsaw);
+        assert_eq!((v.upcoming.len(), v.past.len()), (0, 1));
+    }
+
+    #[test]
+    fn all_day_without_end_on_autumn_dst_is_one_day() {
+        // 2027-10-31 has 25 h; local midnight = 2027-10-30T22:00Z.
+        let e = all_day_no_end("a", utc(2027, 10, 30, 22, 0));
+        let g = month_grid(std::slice::from_ref(&e), 2027, 10, now(), Warsaw);
+        assert_eq!(keys_on(&g, 10, 31), ["a"]);
+        let g = month_grid(std::slice::from_ref(&e), 2027, 11, now(), Warsaw);
+        assert!(keys_on(&g, 11, 1).is_empty());
+        // 23:30 local on the 31st (CET, 22:30Z): still upcoming; 00:30 local on 1.11: past.
+        let v = list_view(std::slice::from_ref(&e), utc(2027, 10, 31, 22, 30), Warsaw);
+        assert_eq!((v.upcoming.len(), v.past.len()), (1, 0));
+        let v = list_view(std::slice::from_ref(&e), utc(2027, 10, 31, 23, 30), Warsaw);
+        assert_eq!((v.upcoming.len(), v.past.len()), (0, 1));
+    }
+
+    #[test]
+    fn past_ties_keep_title_order() {
+        let es = vec![
+            entry("b", utc(2027, 1, 5, 8, 0)),
+            entry("a", utc(2027, 1, 5, 8, 0)),
+        ];
+        let v = list_view(&es, now(), Warsaw);
+        let t: Vec<&str> = v.past.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(t, ["a", "b"]);
+    }
+
+    #[test]
+    fn month_grid_february_2027_has_four_weeks() {
+        let g = month_grid(&[], 2027, 2, now(), Warsaw);
+        assert_eq!(g.weeks.len(), 4);
+        assert_eq!(
+            g.weeks[0][0].date,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()
+        );
+        assert!(g.weeks.iter().flatten().all(|d| d.in_month));
     }
 }
