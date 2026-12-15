@@ -170,6 +170,13 @@ impl Db {
         Ok(())
     }
 
+    /// Cheap liveness check for `/healthz`.
+    pub fn ping(&self) -> Result<()> {
+        self.conn
+            .query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?;
+        Ok(())
+    }
+
     // --- sync ---
 
     /// Replaces the whole `google_events` set and stores the raw feed and validators in one
