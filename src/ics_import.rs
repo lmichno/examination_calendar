@@ -22,6 +22,13 @@ pub enum ImportError {
     Parse(String),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedFeed {
+    pub events: Vec<GoogleEvent>,
+    /// VEVENTs dropped for a missing UID or an unparsable DTSTART/DTEND/RRULE.
+    pub skipped: usize,
+}
+
 /// A parsed DTSTART/DTEND/RECURRENCE-ID/EXDATE value.
 #[derive(Clone, Copy)]
 struct When {
@@ -140,7 +147,7 @@ fn occurrence_end(
     }
 }
 
-pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<Vec<GoogleEvent>, ImportError> {
+pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<ParsedFeed, ImportError> {
     if !ics.trim_start().starts_with("BEGIN:VCALENDAR") {
         return Err(ImportError::NotCalendar);
     }
@@ -172,21 +179,39 @@ pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<Vec<GoogleEvent>, Imp
         }
     }
 
+    let total = events.len();
+    let mut skipped = 0usize;
+    let mut skip = |uid: Option<&str>, reason: &str| {
+        skipped += 1;
+        tracing::warn!(
+            uid = uid.unwrap_or("-"),
+            reason,
+            "pominięto zdarzenie z feedu"
+        );
+    };
     let mut out: Vec<GoogleEvent> = Vec::new();
     // (uid, recurrence_id) -> index in `out`; the store keys on the same pair.
     let mut seen: HashMap<(String, Option<String>), usize> = HashMap::new();
     for c in events {
-        let Some(uid) = text(c, "UID") else { continue };
-        let Some(start) = when(c, "DTSTART", default_tz) else {
-            continue;
-        };
         let cancelled = c
             .find_prop("STATUS")
             .is_some_and(|p| p.val.as_str().trim().eq_ignore_ascii_case("CANCELLED"));
         if cancelled {
             continue;
         }
+        let Some(uid) = text(c, "UID") else {
+            skip(None, "brak UID");
+            continue;
+        };
+        let Some(start) = when(c, "DTSTART", default_tz) else {
+            skip(Some(&uid), "nieprawidłowy DTSTART");
+            continue;
+        };
         let end = when(c, "DTEND", default_tz);
+        if end.is_none() && c.find_prop("DTEND").is_some() {
+            skip(Some(&uid), "nieprawidłowy DTEND");
+            continue;
+        }
         let make = |starts_at, ends_at, recurrence_id| GoogleEvent {
             uid: uid.clone(),
             recurrence_id,
@@ -208,6 +233,11 @@ pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<Vec<GoogleEvent>, Imp
             }
         };
 
+        let rid_prop = c.find_prop("RECURRENCE-ID");
+        if rid_prop.is_some() && when(c, "RECURRENCE-ID", default_tz).is_none() {
+            skip(Some(&uid), "nieprawidłowy RECURRENCE-ID");
+            continue;
+        }
         if let Some(rid) = when(c, "RECURRENCE-ID", default_tz) {
             if in_window(start.at, end.map(|e| e.at)) {
                 push(make(start.at, end.map(|e| e.at), Some(rfc3339(rid.at))));
@@ -216,12 +246,20 @@ pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<Vec<GoogleEvent>, Imp
         }
 
         let rule = c.find_prop("RRULE").map(|p| p.val.as_str().to_string());
-        let Some(occurrences) = rule.and_then(|r| expand(&r, &start, from, to)) else {
-            // No RRULE (or one we cannot expand): a single event.
-            if in_window(start.at, end.map(|e| e.at)) {
-                push(make(start.at, end.map(|e| e.at), None));
+        let occurrences = match rule {
+            None => {
+                if in_window(start.at, end.map(|e| e.at)) {
+                    push(make(start.at, end.map(|e| e.at), None));
+                }
+                continue;
             }
-            continue;
+            Some(r) => match expand(&r, &start, from, to) {
+                Some(o) => o,
+                None => {
+                    skip(Some(&uid), "nieprawidłowy RRULE");
+                    continue;
+                }
+            },
         };
 
         let mut exdates: HashSet<DateTime<Utc>> = HashSet::new();
@@ -252,7 +290,15 @@ pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<Vec<GoogleEvent>, Imp
             .cmp(&b.starts_at)
             .then_with(|| a.uid.cmp(&b.uid))
     });
-    Ok(out)
+    if skipped > 0 && skipped == total {
+        return Err(ImportError::Parse(format!(
+            "wszystkie zdarzenia ({total}) są nieprawidłowe"
+        )));
+    }
+    Ok(ParsedFeed {
+        events: out,
+        skipped,
+    })
 }
 
 #[cfg(test)]
@@ -272,7 +318,7 @@ mod tests {
     }
 
     fn feed() -> Vec<GoogleEvent> {
-        parse_feed(FEED, now()).unwrap()
+        parse_feed(FEED, now()).unwrap().events
     }
 
     fn by_uid(events: &[GoogleEvent], uid: &str) -> Vec<GoogleEvent> {
@@ -376,5 +422,75 @@ mod tests {
         let events = feed();
         assert!(events.windows(2).all(|w| w[0].starts_at <= w[1].starts_at));
         assert!(!events.is_empty());
+    }
+
+    fn wrap(events: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    const GOOD: &str = "BEGIN:VEVENT\r\nUID:ok@example.test\r\nDTSTART:20270112T090000Z\r\nSUMMARY:ok\r\nEND:VEVENT\r\n";
+
+    #[test]
+    fn fixture_has_no_skipped_events() {
+        assert_eq!(parse_feed(FEED, now()).unwrap().skipped, 0);
+    }
+
+    #[test]
+    fn malformed_dtstart_is_skipped_and_counted() {
+        let ics = wrap(&format!(
+            "{GOOD}BEGIN:VEVENT\r\nUID:bad@example.test\r\nDTSTART:2027011\r\nSUMMARY:x\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nDTSTART:20270113T090000Z\r\nSUMMARY:no uid\r\nEND:VEVENT\r\n"
+        ));
+        let parsed = parse_feed(&ics, now()).unwrap();
+        assert_eq!(parsed.skipped, 2);
+        assert_eq!(parsed.events.len(), 1);
+        assert_eq!(parsed.events[0].uid, "ok@example.test");
+    }
+
+    #[test]
+    fn bogus_rrule_is_skipped_not_master() {
+        let ics = wrap(&format!(
+            "{GOOD}BEGIN:VEVENT\r\nUID:r@example.test\r\nDTSTART:20270113T090000Z\r\nRRULE:FREQ=BOGUS\r\nSUMMARY:x\r\nEND:VEVENT\r\n"
+        ));
+        let parsed = parse_feed(&ics, now()).unwrap();
+        assert_eq!(parsed.skipped, 1);
+        assert!(by_uid(&parsed.events, "r@example.test").is_empty());
+        assert_eq!(parsed.events.len(), 1);
+    }
+
+    #[test]
+    fn all_malformed_events_is_err() {
+        let ics = wrap(
+            "BEGIN:VEVENT\r\nUID:a@example.test\r\nDTSTART:2027011\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:b@example.test\r\nDTSTART:20270113T090000Z\r\nRRULE:FREQ=BOGUS\r\nEND:VEVENT\r\n",
+        );
+        assert!(matches!(
+            parse_feed(&ics, now()),
+            Err(ImportError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn empty_calendar_is_ok_and_empty() {
+        let parsed = parse_feed(&wrap(""), now()).unwrap();
+        assert!(parsed.events.is_empty());
+        assert_eq!(parsed.skipped, 0);
+    }
+
+    #[test]
+    fn recurring_series_keeps_local_hour_across_dst() {
+        let ics = wrap(
+            "BEGIN:VEVENT\r\nUID:w@example.test\r\nDTSTART;TZID=Europe/Warsaw:20270320T100000\r\nDTEND;TZID=Europe/Warsaw:20270320T110000\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:x\r\nEND:VEVENT\r\n",
+        );
+        let parsed = parse_feed(&ics, now()).unwrap();
+        let starts: Vec<_> = parsed.events.iter().map(|e| e.starts_at).collect();
+        assert_eq!(
+            starts,
+            vec![
+                utc(2027, 3, 20, 9, 0),
+                utc(2027, 3, 27, 9, 0),
+                utc(2027, 4, 3, 8, 0)
+            ]
+        );
     }
 }

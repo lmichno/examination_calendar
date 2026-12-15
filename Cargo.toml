@@ -15,6 +15,7 @@ rrule = "0.14.0"
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
+tracing = "0.1.45"
 
 [profile.release]
 lto = true
