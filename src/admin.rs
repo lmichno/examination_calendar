@@ -517,10 +517,8 @@ fn event(db: &Db, tz: Tz, c: EventCmd) -> Res<()> {
                 let cur_end_time = cur_end.filter(|_| !cur.all_day).map(|e| e.time());
                 let eff_end_date = match (end_date, cur_end_date) {
                     (Some(d), _) => Some(d),
-                    // Timed, `--end-time` alone or a same-day event: same day as the new start.
-                    (None, Some(ced)) if !all_day && (end_time.is_some() || ced == old_date) => {
-                        Some(date)
-                    }
+                    // Timed with `--end-time` alone: same day as the new start.
+                    (None, Some(_)) if !all_day => Some(date),
                     // Otherwise keep the old span: move the end with the start.
                     (None, Some(ced)) => Some(shift(ced)?),
                     (None, None) => None,

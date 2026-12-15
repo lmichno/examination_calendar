@@ -347,26 +347,90 @@ fn event_edit_date_keeps_duration() {
     assert_eq!(b["ends_at"], "2027-02-12T23:00:00Z");
 }
 
-#[test]
-fn list_hides_yesterdays_all_day_event() {
-    let e = Env::new();
-    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
+fn warsaw_day(offset_days: i64) -> String {
+    let today = Utc::now()
+        .with_timezone(&chrono_tz::Europe::Warsaw)
+        .date_naive();
+    (today + chrono::Duration::days(offset_days))
         .format("%Y-%m-%d")
-        .to_string();
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    e.admin(&["event", "add", "--title", "Wczoraj", "--date", &yesterday])
-        .success();
-    e.admin(&["event", "add", "--title", "Dzis", "--date", &today])
-        .success();
-    let v = e.json(&["list", "--json"]);
-    let titles: Vec<_> = v["entries"]
+        .to_string()
+}
+
+fn entry_titles(v: &Value) -> Vec<String> {
+    v["entries"]
         .as_array()
         .unwrap()
         .iter()
         .map(|x| x["title"].as_str().unwrap().to_string())
-        .collect();
+        .collect()
+}
+
+#[test]
+fn list_hides_yesterdays_all_day_event() {
+    let e = Env::new();
+    let (before, yesterday, today) = (warsaw_day(-2), warsaw_day(-1), warsaw_day(0));
+    // Exclusive ends_at == today 00:00 Warsaw: already over, must be hidden.
+    e.admin(&[
+        "event",
+        "add",
+        "--title",
+        "Wczoraj",
+        "--date",
+        &before,
+        "--end-date",
+        &yesterday,
+    ])
+    .success();
+    e.admin(&["event", "add", "--title", "Dzis", "--date", &today])
+        .success();
+    let titles = entry_titles(&e.json(&["list", "--json"]));
     assert!(!titles.contains(&"Wczoraj".to_string()), "{titles:?}");
     assert!(titles.contains(&"Dzis".to_string()), "{titles:?}");
+}
+
+#[test]
+fn google_filter_uses_exclusive_end() {
+    let e = Env::new();
+    let midnight = |d: &str| {
+        let d = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        chrono::TimeZone::from_local_datetime(
+            &chrono_tz::Europe::Warsaw,
+            &d.and_hms_opt(0, 0, 0).unwrap(),
+        )
+        .unwrap()
+        .to_utc()
+    };
+    let ev = |uid: &str, from: &str, to: &str| GoogleEvent {
+        uid: uid.into(),
+        recurrence_id: None,
+        title: uid.into(),
+        starts_at: midnight(from),
+        ends_at: Some(midnight(to)),
+        all_day: true,
+        location: None,
+        description: None,
+    };
+    let mut db = Db::open(&e.db_path()).unwrap();
+    db.replace_google_events(
+        &[
+            ev("over", &warsaw_day(-2), &warsaw_day(0)),
+            ev("running", &warsaw_day(-1), &warsaw_day(1)),
+        ],
+        "",
+        None,
+        None,
+        Utc::now(),
+    )
+    .unwrap();
+    drop(db);
+    let v = e.json(&["google", "--json"]);
+    let uids: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["uid"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(uids, vec!["running".to_string()]);
 }
 
 #[test]
