@@ -1,5 +1,6 @@
 //! Terminy: public exam calendar.
 
+pub mod admin;
 pub mod agenda;
 pub mod config;
 pub mod ics_export;
