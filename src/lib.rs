@@ -1,0 +1,1 @@
+//! Terminy: public exam calendar.
