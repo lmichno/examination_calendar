@@ -69,20 +69,18 @@ pub fn render_feed(entries: &[Entry], cal_name: &str, host: &str, now: DateTime<
     line("X-WR-TIMEZONE:Europe/Warsaw".into());
     for e in entries {
         line("BEGIN:VEVENT".into());
-        match e.source {
-            Source::Extra => line(format!("UID:{}@{host}", e.key)),
+        let uid = match e.source {
+            Source::Extra => format!("{}@{host}", e.key),
             Source::Google => match e.key.rsplit_once('#') {
-                Some((uid, rid)) => {
-                    line(format!("UID:{uid}"));
-                    // The key holds RFC 3339; re-emit as UTC basic format.
-                    match DateTime::parse_from_rfc3339(rid) {
-                        Ok(t) => line(format!("RECURRENCE-ID:{}", utc_basic(t.to_utc()))),
-                        Err(_) => line(format!("RECURRENCE-ID:{rid}")),
-                    }
-                }
-                None => line(format!("UID:{}", e.key)),
+                // Occurrence: standalone event with a stable derived UID.
+                Some((uid, rid)) => match DateTime::parse_from_rfc3339(rid) {
+                    Ok(t) => format!("{uid}-{}", utc_basic(t.to_utc())),
+                    Err(_) => e.key.clone(),
+                },
+                None => e.key.clone(),
             },
-        }
+        };
+        line(format!("UID:{}", uid.replace(|c: char| c.is_control(), "")));
         line(format!("DTSTAMP:{}", utc_basic(now)));
         if e.all_day {
             line(format!("DTSTART;VALUE=DATE:{}", local_date(e.starts_at)));
@@ -171,8 +169,8 @@ mod tests {
             "X-WR-CALNAME:Terminy",
             "X-WR-TIMEZONE:Europe/Warsaw",
             "UID:abc123@google.com\r\n",
+            "UID:abc123@google.com-20270127T080000Z\r\n",
             "UID:extra-7@terminy.pamelo.pl",
-            "RECURRENCE-ID:20270127T080000Z",
             "DTSTART:20270120T080000Z",
             "DTEND:20270120T093000Z",
             "DTSTAMP:20270110T120000Z",
@@ -183,6 +181,7 @@ mod tests {
         }
         assert_eq!(out.matches("BEGIN:VEVENT").count(), 3);
         assert!(!out.contains("RRULE"));
+        assert!(!out.contains("RECURRENCE-ID"));
     }
 
     #[test]
@@ -263,5 +262,30 @@ mod tests {
         got.sort();
         want.sort();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn uid_with_newline_cannot_inject_property() {
+        let e = entry("evil\r\nATTENDEE:mailto:x@y.z", "T", utc(2027, 1, 20, 8, 0));
+        let out = render_feed(&[e], "T", "h", now());
+        assert!(!out.contains("\r\nATTENDEE"), "{out}");
+        assert!(out.contains("UID:evilATTENDEE:mailto:x@y.z\r\n"), "{out}");
+    }
+
+    #[test]
+    fn all_day_on_spring_dst_day_uses_local_date() {
+        let mut e = entry("u1", "DST", utc(2027, 3, 27, 23, 0));
+        e.all_day = true;
+        e.ends_at = Some(utc(2027, 3, 28, 22, 0));
+        let out = render_feed(&[e], "T", "h", now());
+        assert!(out.contains("DTSTART;VALUE=DATE:20270328\r\n"), "{out}");
+        assert!(out.contains("DTEND;VALUE=DATE:20270329\r\n"), "{out}");
+    }
+
+    #[test]
+    fn plain_uid_with_hash_is_kept_whole() {
+        let e = entry("a#b@google.com", "T", utc(2027, 1, 20, 8, 0));
+        let out = render_feed(&[e], "T", "h", now());
+        assert!(out.contains("UID:a#b@google.com\r\n"), "{out}");
     }
 }
