@@ -2,6 +2,7 @@
 
 pub mod agenda;
 pub mod config;
+pub mod ics_export;
 pub mod ics_import;
 pub mod model;
 pub mod store;
