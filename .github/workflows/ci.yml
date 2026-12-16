@@ -30,3 +30,28 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: terminy:ci
+      - name: Smoke test image
+        run: |
+          set -euo pipefail
+          docker run --rm terminy:ci --version
+          docker run -d --name t \
+            -e ICS_URL='https://calendar.google.com/calendar/ical/pl.polish%23holiday%40group.v.calendar.google.com/public/basic.ics' \
+            -e PUBLIC_URL=https://terminy.pamelo.pl \
+            terminy:ci
+          trap 'echo "--- container logs ---"; docker logs t || true; docker rm -f t >/dev/null 2>&1 || true' EXIT
+          # Healthy and a first successful sync (this proves TLS and the CA bundle work in distroless).
+          for _ in $(seq 1 20); do
+            logs=$(docker logs t 2>&1 || true)
+            if docker exec t terminy healthcheck && grep -q '"message":"sync ok"' <<<"$logs"; then
+              exit 0
+            fi
+            if grep -q '"message":"sync failed"' <<<"$logs"; then
+              echo "sync failed in the container" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "no healthy state and successful sync within 20 s" >&2
+          exit 1

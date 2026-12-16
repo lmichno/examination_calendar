@@ -154,6 +154,8 @@ impl Syncer {
         loop {
             ticker.tick().await;
             match self.sync_once(Utc::now()).await {
+                // Updates are rare, so they are logged at info (the CI smoke test relies on it).
+                Ok(outcome @ SyncOutcome::Updated { .. }) => tracing::info!(?outcome, "sync ok"),
                 Ok(outcome) => tracing::debug!(?outcome, "sync ok"),
                 Err(e) => tracing::warn!(error = %format!("{e:#}"), "sync failed"),
             }
