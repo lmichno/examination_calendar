@@ -10,7 +10,6 @@ use icalendar::parser::{Component, Property, read_calendar, unfold};
 use crate::model::GoogleEvent;
 
 const WINDOW_DAYS: i64 = 365;
-const DEFAULT_TZ: Tz = chrono_tz::Europe::Warsaw;
 /// Upper bound of expanded occurrences per series (the window is 2 years).
 const MAX_OCCURRENCES: u16 = 5000;
 
@@ -147,7 +146,12 @@ fn occurrence_end(
     }
 }
 
-pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<ParsedFeed, ImportError> {
+/// `default_tz` applies to floating times; the calendar's `X-WR-TIMEZONE` takes precedence.
+pub fn parse_feed(
+    ics: &str,
+    now: DateTime<Utc>,
+    default_tz: Tz,
+) -> Result<ParsedFeed, ImportError> {
     if !ics.trim_start().starts_with("BEGIN:VCALENDAR") {
         return Err(ImportError::NotCalendar);
     }
@@ -158,7 +162,7 @@ pub fn parse_feed(ics: &str, now: DateTime<Utc>) -> Result<ParsedFeed, ImportErr
         .iter()
         .find(|p| p.name.as_str().eq_ignore_ascii_case("X-WR-TIMEZONE"))
         .and_then(|p| Tz::from_str(p.val.as_str().trim()).ok())
-        .unwrap_or(DEFAULT_TZ);
+        .unwrap_or(default_tz);
     let from = now - Duration::days(WINDOW_DAYS);
     let to = now + Duration::days(WINDOW_DAYS);
     let in_window = |start: DateTime<Utc>, end: Option<DateTime<Utc>>| {
@@ -318,7 +322,7 @@ mod tests {
     }
 
     fn feed() -> Vec<GoogleEvent> {
-        parse_feed(FEED, now()).unwrap().events
+        parse_feed(FEED, now(), Warsaw).unwrap().events
     }
 
     fn by_uid(events: &[GoogleEvent], uid: &str) -> Vec<GoogleEvent> {
@@ -328,7 +332,7 @@ mod tests {
     #[test]
     fn rejects_non_calendar() {
         assert!(matches!(
-            parse_feed("<html>", now()),
+            parse_feed("<html>", now(), Warsaw),
             Err(ImportError::NotCalendar)
         ));
     }
@@ -432,7 +436,7 @@ mod tests {
 
     #[test]
     fn fixture_has_no_skipped_events() {
-        assert_eq!(parse_feed(FEED, now()).unwrap().skipped, 0);
+        assert_eq!(parse_feed(FEED, now(), Warsaw).unwrap().skipped, 0);
     }
 
     #[test]
@@ -441,7 +445,7 @@ mod tests {
             "{GOOD}BEGIN:VEVENT\r\nUID:bad@example.test\r\nDTSTART:2027011\r\nSUMMARY:x\r\nEND:VEVENT\r\n\
              BEGIN:VEVENT\r\nDTSTART:20270113T090000Z\r\nSUMMARY:no uid\r\nEND:VEVENT\r\n"
         ));
-        let parsed = parse_feed(&ics, now()).unwrap();
+        let parsed = parse_feed(&ics, now(), Warsaw).unwrap();
         assert_eq!(parsed.skipped, 2);
         assert_eq!(parsed.events.len(), 1);
         assert_eq!(parsed.events[0].uid, "ok@example.test");
@@ -452,7 +456,7 @@ mod tests {
         let ics = wrap(&format!(
             "{GOOD}BEGIN:VEVENT\r\nUID:r@example.test\r\nDTSTART:20270113T090000Z\r\nRRULE:FREQ=BOGUS\r\nSUMMARY:x\r\nEND:VEVENT\r\n"
         ));
-        let parsed = parse_feed(&ics, now()).unwrap();
+        let parsed = parse_feed(&ics, now(), Warsaw).unwrap();
         assert_eq!(parsed.skipped, 1);
         assert!(by_uid(&parsed.events, "r@example.test").is_empty());
         assert_eq!(parsed.events.len(), 1);
@@ -465,14 +469,27 @@ mod tests {
              BEGIN:VEVENT\r\nUID:b@example.test\r\nDTSTART:20270113T090000Z\r\nRRULE:FREQ=BOGUS\r\nEND:VEVENT\r\n",
         );
         assert!(matches!(
-            parse_feed(&ics, now()),
+            parse_feed(&ics, now(), Warsaw),
             Err(ImportError::Parse(_))
         ));
     }
 
     #[test]
+    fn default_zone_applies_to_floating_times_and_x_wr_timezone_wins() {
+        let ev = "BEGIN:VEVENT\r\nUID:f@example.test\r\nDTSTART:20270120T100000\r\nSUMMARY:x\r\nEND:VEVENT\r\n";
+        let kyiv = parse_feed(&wrap(ev), now(), chrono_tz::Europe::Kyiv).unwrap();
+        assert_eq!(kyiv.events[0].starts_at, utc(2027, 1, 20, 8, 0));
+        let ics = wrap(ev).replace(
+            "BEGIN:VEVENT",
+            "X-WR-TIMEZONE:Europe/London\r\nBEGIN:VEVENT",
+        );
+        let london = parse_feed(&ics, now(), chrono_tz::Europe::Kyiv).unwrap();
+        assert_eq!(london.events[0].starts_at, utc(2027, 1, 20, 10, 0));
+    }
+
+    #[test]
     fn empty_calendar_is_ok_and_empty() {
-        let parsed = parse_feed(&wrap(""), now()).unwrap();
+        let parsed = parse_feed(&wrap(""), now(), Warsaw).unwrap();
         assert!(parsed.events.is_empty());
         assert_eq!(parsed.skipped, 0);
     }
@@ -482,7 +499,7 @@ mod tests {
         let ics = wrap(
             "BEGIN:VEVENT\r\nUID:w@example.test\r\nDTSTART;TZID=Europe/Warsaw:20270320T100000\r\nDTEND;TZID=Europe/Warsaw:20270320T110000\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:x\r\nEND:VEVENT\r\n",
         );
-        let parsed = parse_feed(&ics, now()).unwrap();
+        let parsed = parse_feed(&ics, now(), Warsaw).unwrap();
         let starts: Vec<_> = parsed.events.iter().map(|e| e.starts_at).collect();
         assert_eq!(
             starts,

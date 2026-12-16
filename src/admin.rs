@@ -677,7 +677,7 @@ fn sync(cfg: &Config, now: DateTime<Utc>) -> Res<()> {
         return invalid("Brak ICS_URL: ustaw adres kanału iCal, żeby zsynchronizować");
     };
     let db = Arc::new(Mutex::new(Db::open(&cfg.database_path)?));
-    let syncer = Syncer::new(url, db, Arc::new(Metrics::default()));
+    let syncer = Syncer::new(url, db, Arc::new(Metrics::default()), cfg.tz);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -5,8 +5,6 @@ use chrono_tz::Tz;
 
 use crate::agenda::{Entry, Source};
 
-/// Zone used to turn all-day instants (local midnight in UTC) back into dates.
-const TZ: Tz = chrono_tz::Europe::Warsaw;
 const MAX_LINE_OCTETS: usize = 75;
 
 /// RFC 5545 TEXT escaping: `\`, `;`, `,` and newlines.
@@ -53,11 +51,18 @@ fn utc_basic(t: DateTime<Utc>) -> String {
     t.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
-fn local_date(t: DateTime<Utc>) -> String {
-    t.with_timezone(&TZ).format("%Y%m%d").to_string()
+fn local_date(t: DateTime<Utc>, tz: Tz) -> String {
+    t.with_timezone(&tz).format("%Y%m%d").to_string()
 }
 
-pub fn render_feed(entries: &[Entry], cal_name: &str, host: &str, now: DateTime<Utc>) -> String {
+/// `tz` is the presentation zone: it turns all-day instants (local midnight in UTC) back into dates.
+pub fn render_feed(
+    entries: &[Entry],
+    cal_name: &str,
+    host: &str,
+    now: DateTime<Utc>,
+    tz: Tz,
+) -> String {
     let mut out = String::new();
     let mut line = |l: String| push_folded(&mut out, &l);
     line("BEGIN:VCALENDAR".into());
@@ -66,7 +71,7 @@ pub fn render_feed(entries: &[Entry], cal_name: &str, host: &str, now: DateTime<
     line("CALSCALE:GREGORIAN".into());
     line("METHOD:PUBLISH".into());
     line(format!("X-WR-CALNAME:{}", escape(cal_name)));
-    line("X-WR-TIMEZONE:Europe/Warsaw".into());
+    line(format!("X-WR-TIMEZONE:{}", tz.name()));
     for e in entries {
         line("BEGIN:VEVENT".into());
         let uid = match e.source {
@@ -83,9 +88,12 @@ pub fn render_feed(entries: &[Entry], cal_name: &str, host: &str, now: DateTime<
         line(format!("UID:{}", uid.replace(|c: char| c.is_control(), "")));
         line(format!("DTSTAMP:{}", utc_basic(now)));
         if e.all_day {
-            line(format!("DTSTART;VALUE=DATE:{}", local_date(e.starts_at)));
+            line(format!(
+                "DTSTART;VALUE=DATE:{}",
+                local_date(e.starts_at, tz)
+            ));
             if let Some(end) = e.ends_at {
-                line(format!("DTEND;VALUE=DATE:{}", local_date(end)));
+                line(format!("DTEND;VALUE=DATE:{}", local_date(end, tz)));
             }
         } else {
             line(format!("DTSTART:{}", utc_basic(e.starts_at)));
@@ -139,6 +147,8 @@ mod tests {
         }
     }
 
+    const WARSAW: Tz = chrono_tz::Europe::Warsaw;
+
     fn now() -> DateTime<Utc> {
         utc(2027, 1, 10, 12, 0)
     }
@@ -158,7 +168,7 @@ mod tests {
             utc(2027, 1, 27, 8, 0),
         );
         let x = entry("extra-7", "Wejściówka", utc(2027, 2, 1, 10, 0));
-        let out = render_feed(&[g, r, x], "Terminy", "terminy.pamelo.pl", now());
+        let out = render_feed(&[g, r, x], "Terminy", "terminy.pamelo.pl", now(), WARSAW);
         assert!(out.starts_with("BEGIN:VCALENDAR\r\n"));
         assert!(out.ends_with("END:VCALENDAR\r\n"));
         for l in [
@@ -189,13 +199,13 @@ mod tests {
         let mut e = entry("u1", "Kolokwium", utc(2027, 1, 20, 8, 0));
         e.description = Some("Zakres: 1-3".into());
         e.notes = vec!["Sala zmieniona".into(), "Przynieść kalkulator".into()];
-        let out = unfolded(&render_feed(&[e], "T", "h", now()));
+        let out = unfolded(&render_feed(&[e], "T", "h", now(), WARSAW));
         assert!(out.contains(
             "DESCRIPTION:Zakres: 1-3\\n\\nDopisek: Sala zmieniona\\n\\nDopisek: Przynieść kalkulator\r\n"
         ), "{out}");
         let mut e2 = entry("u2", "X", utc(2027, 1, 20, 8, 0));
         e2.notes = vec!["Tylko dopisek".into()];
-        let out = unfolded(&render_feed(&[e2], "T", "h", now()));
+        let out = unfolded(&render_feed(&[e2], "T", "h", now(), WARSAW));
         assert!(
             out.contains("DESCRIPTION:Dopisek: Tylko dopisek\r\n"),
             "{out}"
@@ -211,7 +221,7 @@ mod tests {
         let mut s = entry("u2", "Lato", utc(2027, 6, 30, 22, 0));
         s.all_day = true;
         s.ends_at = Some(utc(2027, 7, 1, 22, 0));
-        let out = render_feed(&[e, s], "T", "h", now());
+        let out = render_feed(&[e, s], "T", "h", now(), WARSAW);
         assert!(out.contains("DTSTART;VALUE=DATE:20270115\r\n"), "{out}");
         assert!(out.contains("DTEND;VALUE=DATE:20270116\r\n"), "{out}");
         assert!(out.contains("DTSTART;VALUE=DATE:20270701\r\n"), "{out}");
@@ -219,10 +229,22 @@ mod tests {
     }
 
     #[test]
+    fn all_day_uses_configured_timezone() {
+        // Kyiv (UTC+2 in winter) midnight of 2027-01-15 is 22:00Z the day before.
+        let mut e = entry("extra-1", "Święto", utc(2027, 1, 14, 22, 0));
+        e.all_day = true;
+        e.ends_at = Some(utc(2027, 1, 15, 22, 0));
+        let out = render_feed(&[e], "T", "h", now(), chrono_tz::Europe::Kyiv);
+        assert!(out.contains("X-WR-TIMEZONE:Europe/Kyiv\r\n"), "{out}");
+        assert!(out.contains("DTSTART;VALUE=DATE:20270115\r\n"), "{out}");
+        assert!(out.contains("DTEND;VALUE=DATE:20270116\r\n"), "{out}");
+    }
+
+    #[test]
     fn long_lines_are_folded() {
         let title = "Zażółć gęślą jaźń ąęłńóśźż ".repeat(12);
         let e = entry("u1", &title, utc(2027, 1, 20, 8, 0));
-        let out = render_feed(&[e], "T", "h", now());
+        let out = render_feed(&[e], "T", "h", now(), WARSAW);
         for line in out.split("\r\n") {
             assert!(line.len() <= 75, "{} octets: {line}", line.len());
         }
@@ -247,8 +269,8 @@ mod tests {
         let mut extra = entry("extra-3", "Dodatkowy, termin", utc(2027, 2, 2, 11, 15));
         extra.ends_at = Some(utc(2027, 2, 2, 12, 0));
         let mut input = vec![timed, all, occ, extra];
-        let out = render_feed(&input, "Terminy", "terminy.pamelo.pl", now());
-        let parsed = parse_feed(&out, now()).unwrap();
+        let out = render_feed(&input, "Terminy", "terminy.pamelo.pl", now(), WARSAW);
+        let parsed = parse_feed(&out, now(), WARSAW).unwrap();
         assert_eq!(parsed.skipped, 0);
         let mut got: Vec<_> = parsed
             .events
@@ -267,7 +289,7 @@ mod tests {
     #[test]
     fn uid_with_newline_cannot_inject_property() {
         let e = entry("evil\r\nATTENDEE:mailto:x@y.z", "T", utc(2027, 1, 20, 8, 0));
-        let out = render_feed(&[e], "T", "h", now());
+        let out = render_feed(&[e], "T", "h", now(), WARSAW);
         assert!(!out.contains("\r\nATTENDEE"), "{out}");
         assert!(out.contains("UID:evilATTENDEE:mailto:x@y.z\r\n"), "{out}");
     }
@@ -277,7 +299,7 @@ mod tests {
         let mut e = entry("u1", "DST", utc(2027, 3, 27, 23, 0));
         e.all_day = true;
         e.ends_at = Some(utc(2027, 3, 28, 22, 0));
-        let out = render_feed(&[e], "T", "h", now());
+        let out = render_feed(&[e], "T", "h", now(), WARSAW);
         assert!(out.contains("DTSTART;VALUE=DATE:20270328\r\n"), "{out}");
         assert!(out.contains("DTEND;VALUE=DATE:20270329\r\n"), "{out}");
     }
@@ -285,7 +307,7 @@ mod tests {
     #[test]
     fn plain_uid_with_hash_is_kept_whole() {
         let e = entry("a#b@google.com", "T", utc(2027, 1, 20, 8, 0));
-        let out = render_feed(&[e], "T", "h", now());
+        let out = render_feed(&[e], "T", "h", now(), WARSAW);
         assert!(out.contains("UID:a#b@google.com\r\n"), "{out}");
     }
 }

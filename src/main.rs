@@ -99,6 +99,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 
     let port = cfg.port;
     let sync_interval = cfg.sync_interval;
+    let tz = cfg.tz;
     let state = AppState {
         db,
         cfg: Arc::new(cfg),
@@ -108,7 +109,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("binding 0.0.0.0:{port}"))?;
-    tokio::spawn(Syncer::new(url, state.db.clone(), state.metrics.clone()).run(sync_interval));
+    tokio::spawn(Syncer::new(url, state.db.clone(), state.metrics.clone(), tz).run(sync_interval));
     tracing::info!(port, "listening");
     axum::serve(listener, web::router(state))
         .with_graceful_shutdown(shutdown.wait())

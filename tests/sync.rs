@@ -17,12 +17,20 @@ fn now() -> DateTime<Utc> {
 fn setup(server: &MockServer) -> (Syncer, SharedDb, Arc<Metrics>) {
     let db: SharedDb = Arc::new(Mutex::new(Db::open_in_memory().unwrap()));
     let metrics = Arc::new(Metrics::default());
-    let syncer = Syncer::new(server.uri(), db.clone(), metrics.clone());
+    let syncer = Syncer::new(
+        server.uri(),
+        db.clone(),
+        metrics.clone(),
+        chrono_tz::Europe::Warsaw,
+    );
     (syncer, db, metrics)
 }
 
 fn feed_len() -> usize {
-    parse_feed(FEED, now()).unwrap().events.len()
+    parse_feed(FEED, now(), chrono_tz::Europe::Warsaw)
+        .unwrap()
+        .events
+        .len()
 }
 
 #[tokio::test]

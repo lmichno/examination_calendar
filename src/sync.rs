@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 
@@ -27,10 +28,12 @@ pub struct Syncer {
     url: String,
     db: SharedDb,
     metrics: Arc<Metrics>,
+    tz: Tz,
 }
 
 impl Syncer {
-    pub fn new(url: String, db: SharedDb, metrics: Arc<Metrics>) -> Syncer {
+    /// `tz` is the default zone for feed times without a zone of their own.
+    pub fn new(url: String, db: SharedDb, metrics: Arc<Metrics>, tz: Tz) -> Syncer {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("terminy/", env!("CARGO_PKG_VERSION")))
@@ -41,6 +44,7 @@ impl Syncer {
             url,
             db,
             metrics,
+            tz,
         }
     }
 
@@ -108,7 +112,7 @@ impl Syncer {
             .await
             .map_err(|e| anyhow!("reading body failed: {}", e.without_url()))?;
 
-        let parsed = crate::ics_import::parse_feed(&body, now)?;
+        let parsed = crate::ics_import::parse_feed(&body, now, self.tz)?;
         if parsed.skipped > 0 {
             tracing::warn!(skipped = parsed.skipped, "feed events skipped");
         }

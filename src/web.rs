@@ -440,7 +440,7 @@ async fn calendar_ics(State(st): State<AppState>) -> Response {
         .split('/')
         .next()
         .unwrap_or_default();
-    let body = crate::ics_export::render_feed(&entries, &st.cfg.site_title, host, now);
+    let body = crate::ics_export::render_feed(&entries, &st.cfg.site_title, host, now, st.cfg.tz);
     (
         [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")],
         body,
