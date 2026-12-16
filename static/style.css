@@ -48,7 +48,8 @@ h3 { font-size: 1rem; margin: 0; }
 summary.btn { list-style: none; margin-top: 1.25rem; }
 summary::-webkit-details-marker { display: none; }
 .past[open] > summary { margin-bottom: .25rem; }
-.past li { opacity: .8; }
+/* Dimmed with a solid colour: opacity .8 on --mu dropped to about 4.0:1 (light theme), below WCAG AA. */
+.past li { --fg: var(--mu); color: var(--mu); }
 
 .sub { margin-top: 2rem; }
 .sub details { margin-top: .75rem; color: var(--mu); font-size: .9rem; }
