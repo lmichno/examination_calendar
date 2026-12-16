@@ -83,7 +83,11 @@ pub enum AdminCmd {
     #[command(subcommand)]
     Link(LinkCmd),
     /// Fetch the Google feed now (needs ICS_URL)
-    Sync,
+    Sync {
+        /// Accept an empty feed even when events are stored (clears all Google events)
+        #[arg(long)]
+        allow_empty: bool,
+    },
     /// Write a consistent copy of the database
     Backup { path: PathBuf },
 }
@@ -308,7 +312,7 @@ fn fmt_opt_day(t: Option<DateTime<Utc>>, tz: Tz) -> String {
 pub fn run(cmd: AdminCmd, cfg: &Config, now: DateTime<Utc>) -> Res<()> {
     let tz = cfg.tz;
     match cmd {
-        AdminCmd::Sync => return sync(cfg, now),
+        AdminCmd::Sync { allow_empty } => return sync(cfg, now, allow_empty),
         AdminCmd::Backup { path } => {
             let db = Db::open(&cfg.database_path)?;
             db.backup_to(&path)?;
@@ -325,7 +329,7 @@ pub fn run(cmd: AdminCmd, cfg: &Config, now: DateTime<Utc>) -> Res<()> {
         AdminCmd::Event(c) => event(&db, tz, c),
         AdminCmd::Announce(c) => announce(&db, tz, c),
         AdminCmd::Link(c) => link(&db, c),
-        AdminCmd::Sync | AdminCmd::Backup { .. } => unreachable!(),
+        AdminCmd::Sync { .. } | AdminCmd::Backup { .. } => unreachable!(),
     }
 }
 
@@ -672,18 +676,21 @@ fn link(db: &Db, c: LinkCmd) -> Res<()> {
     Ok(())
 }
 
-fn sync(cfg: &Config, now: DateTime<Utc>) -> Res<()> {
+fn sync(cfg: &Config, now: DateTime<Utc>, allow_empty: bool) -> Res<()> {
     let Some(url) = cfg.ics_url.clone() else {
         return invalid("Brak ICS_URL: ustaw adres kanału iCal, żeby zsynchronizować");
     };
     let db = Arc::new(Mutex::new(Db::open(&cfg.database_path)?));
-    let syncer = Syncer::new(url, db, Arc::new(Metrics::default()), cfg.tz);
+    let syncer =
+        Syncer::new(url, db, Arc::new(Metrics::default()), cfg.tz).allow_empty(allow_empty);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| CliError::Other(e.into()))?;
     match rt.block_on(syncer.sync_once(now)) {
-        Ok(SyncOutcome::Updated { events }) => println!("Zsynchronizowano: {events} terminów"),
+        Ok(SyncOutcome::Updated { events, skipped }) => {
+            println!("Zsynchronizowano: {events} terminów (pominięto: {skipped})");
+        }
         Ok(SyncOutcome::NotModified) => println!("Bez zmian w kanale Google"),
         Err(e) => {
             return Err(CliError::Other(

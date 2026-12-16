@@ -50,7 +50,7 @@ async fn first_sync_stores_events_and_etag() {
 
     let n = feed_len();
     assert!(n > 0);
-    assert!(matches!(outcome, SyncOutcome::Updated { events } if events == n));
+    assert!(matches!(outcome, SyncOutcome::Updated { events, .. } if events == n));
     let db = db.lock().unwrap();
     assert_eq!(db.sync_state().unwrap().etag.as_deref(), Some("\"v1\""));
     assert_eq!(db.google_events().unwrap().len(), n);
@@ -125,4 +125,120 @@ async fn html_response_keeps_old_events() {
 #[tokio::test]
 async fn server_error_keeps_old_events() {
     bad_second_response(ResponseTemplate::new(500)).await;
+}
+
+const EMPTY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+/// Parses to zero events: one cancelled and one malformed VEVENT.
+const ONLY_JUNK: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+    BEGIN:VEVENT\r\nUID:c@example.test\r\nDTSTART:20270113T090000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+    BEGIN:VEVENT\r\nUID:m@example.test\r\nDTSTART:2027011\r\nEND:VEVENT\r\n\
+    BEGIN:VEVENT\r\nUID:n@example.test\r\nDTSTART:20270114T090000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+
+async fn second_body(
+    body: &'static str,
+    allow_empty: bool,
+) -> (MockServer, Syncer, SharedDb, Arc<Metrics>) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("If-None-Match", "\"v1\""))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"v2\"")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"v1\"")
+                .set_body_string(FEED),
+        )
+        .mount(&server)
+        .await;
+    let (syncer, db, metrics) = setup(&server);
+    let syncer = syncer.allow_empty(allow_empty);
+    syncer.sync_once(now()).await.unwrap();
+    (server, syncer, db, metrics)
+}
+
+#[tokio::test]
+async fn empty_feed_is_an_error_and_keeps_events() {
+    for body in [EMPTY, ONLY_JUNK] {
+        let (_server, syncer, db, metrics) = second_body(body, false).await;
+
+        let err = syncer.sync_once(now()).await.unwrap_err();
+
+        let want = format!("feed is empty, previously {} events", feed_len());
+        assert!(format!("{err:#}").contains(&want), "{err:#}");
+        let db = db.lock().unwrap();
+        assert_eq!(db.google_events().unwrap().len(), feed_len());
+        let st = db.sync_state().unwrap();
+        assert!(st.last_error.unwrap().contains(&want));
+        assert_eq!(st.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(st.last_success_at, Some(now()));
+        assert_eq!(metrics.sync_errors_total.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test]
+async fn empty_feed_with_allow_empty_clears_events() {
+    let (_server, syncer, db, metrics) = second_body(EMPTY, true).await;
+
+    let outcome = syncer.sync_once(now()).await.unwrap();
+
+    assert!(matches!(
+        outcome,
+        SyncOutcome::Updated {
+            events: 0,
+            skipped: 0
+        }
+    ));
+    assert!(db.lock().unwrap().google_events().unwrap().is_empty());
+    assert_eq!(metrics.sync_errors_total.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn empty_feed_on_empty_db_is_fine() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(EMPTY))
+        .mount(&server)
+        .await;
+    let (syncer, db, metrics) = setup(&server);
+
+    let outcome = syncer.sync_once(now()).await.unwrap();
+
+    assert!(matches!(outcome, SyncOutcome::Updated { events: 0, .. }));
+    assert!(
+        db.lock()
+            .unwrap()
+            .sync_state()
+            .unwrap()
+            .last_success_at
+            .is_some()
+    );
+    assert_eq!(metrics.sync_errors_total.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn updated_outcome_reports_skipped() {
+    let server = MockServer::start().await;
+    let body = format!(
+        "{}BEGIN:VEVENT\r\nUID:m@example.test\r\nDTSTART:2027011\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        FEED.trim_end().strip_suffix("END:VCALENDAR").unwrap()
+    );
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    let (syncer, _, _) = setup(&server);
+
+    let outcome = syncer.sync_once(now()).await.unwrap();
+
+    assert!(
+        matches!(outcome, SyncOutcome::Updated { skipped: 1, .. }),
+        "{outcome:?}"
+    );
 }

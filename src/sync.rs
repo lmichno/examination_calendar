@@ -19,7 +19,7 @@ pub struct Metrics {
 
 #[derive(Debug)]
 pub enum SyncOutcome {
-    Updated { events: usize },
+    Updated { events: usize, skipped: usize },
     NotModified,
 }
 
@@ -29,6 +29,7 @@ pub struct Syncer {
     db: SharedDb,
     metrics: Arc<Metrics>,
     tz: Tz,
+    allow_empty: bool,
 }
 
 impl Syncer {
@@ -45,7 +46,14 @@ impl Syncer {
             db,
             metrics,
             tz,
+            allow_empty: false,
         }
+    }
+
+    /// Accept an empty feed even when the store holds events (intentional clearing).
+    pub fn allow_empty(mut self, allow: bool) -> Syncer {
+        self.allow_empty = allow;
+        self
     }
 
     /// One conditional fetch. Any failure is recorded in the store and metrics, and returned.
@@ -56,7 +64,7 @@ impl Syncer {
                 self.metrics
                     .sync_errors_total
                     .fetch_add(1, Ordering::Relaxed);
-                let msg = e.to_string();
+                let msg = format!("{e:#}");
                 // Guard is scoped to this block; never held across an await.
                 let recorded = {
                     let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -117,8 +125,16 @@ impl Syncer {
             tracing::warn!(skipped = parsed.skipped, "feed events skipped");
         }
         let events = parsed.events.len();
+        let skipped = parsed.skipped;
         {
             let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            // An empty result over stored events is more likely a broken feed than a real wipe.
+            if events == 0 && !self.allow_empty {
+                let previous = db.google_events().context("reading stored events")?.len();
+                if previous > 0 {
+                    return Err(anyhow!("feed is empty, previously {previous} events"));
+                }
+            }
             db.replace_google_events(
                 &parsed.events,
                 &body,
@@ -128,7 +144,7 @@ impl Syncer {
             )
             .context("storing events")?;
         }
-        Ok(SyncOutcome::Updated { events })
+        Ok(SyncOutcome::Updated { events, skipped })
     }
 
     /// Sync immediately, then every `interval`. Errors are logged and counted; the loop continues.
@@ -139,7 +155,7 @@ impl Syncer {
             ticker.tick().await;
             match self.sync_once(Utc::now()).await {
                 Ok(outcome) => tracing::debug!(?outcome, "sync ok"),
-                Err(e) => tracing::warn!(error = %e, "sync failed"),
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "sync failed"),
             }
         }
     }

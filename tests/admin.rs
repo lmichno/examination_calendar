@@ -475,3 +475,40 @@ fn all_day_end_date_is_exclusive() {
     let v = e.json(&["list", "--all", "--json"]);
     assert_eq!(v["entries"][0]["ends_at"], "2027-01-16T23:00:00Z");
 }
+
+const EMPTY_FEED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_refuses_empty_feed_unless_allowed() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(EMPTY_FEED))
+        .mount(&server)
+        .await;
+    let url = server.uri();
+    let e = Env::new();
+    e.seed_google(&["u1", "u2"]);
+
+    let run = |args: &[&str]| {
+        e.cmd()
+            .env("ICS_URL", &url)
+            .arg("admin")
+            .args(args)
+            .assert()
+    };
+    run(&["sync"]).code(1).stderr(predicate::str::contains(
+        "feed is empty, previously 2 events",
+    ));
+    let list = e.json(&["google", "--json", "--from", "2000-01-01"]);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+
+    run(&["sync", "--allow-empty"])
+        .success()
+        .stdout(predicate::str::contains("Zsynchronizowano: 0 terminów"))
+        .stdout(predicate::str::contains("pominięto: 0"));
+    let list = e.json(&["google", "--json", "--from", "2000-01-01"]);
+    assert!(list.as_array().unwrap().is_empty());
+}

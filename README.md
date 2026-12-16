@@ -44,9 +44,13 @@ terminy admin note add|edit|rm         # dopiski do zdarzeń Google
 terminy admin event add|edit|rm        # własne terminy
 terminy admin announce ...             # ogłoszenia na górze strony
 terminy admin link ...                 # przydatne linki
-terminy admin sync                     # pobierz kanał Google teraz
+terminy admin sync [--allow-empty]     # pobierz kanał Google teraz
 terminy admin backup <ścieżka>         # spójna kopia bazy
 ```
+
+Pusty kanał (0 zdarzeń) przy niepustej bazie to błąd: synchronizacja nic nie zmienia, zapisuje `last_error`
+(„feed is empty, previously N events”) i zlicza błąd w metrykach, a po zwykłym progu pojawia się baner o
+nieaktualnych danych. Świadome wyczyszczenie zdarzeń Google: `terminy admin sync --allow-empty`.
 
 Szczegóły: `terminy admin <komenda> --help`. Na produkcji wrapper `sudo terminy <komenda>` (patrz `CLAUDE.md`).
 
