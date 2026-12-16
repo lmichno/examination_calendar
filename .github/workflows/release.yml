@@ -98,4 +98,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        # The tag may come from "Draft a new release" in the UI, which already created the release.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists, leaving it as is."
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes
+          fi
