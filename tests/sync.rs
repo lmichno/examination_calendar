@@ -227,7 +227,11 @@ async fn updated_outcome_reports_skipped() {
     let server = MockServer::start().await;
     let body = format!(
         "{}BEGIN:VEVENT\r\nUID:m@example.test\r\nDTSTART:2027011\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
-        FEED.trim_end().strip_suffix("END:VCALENDAR").unwrap()
+        FEED.replace("\r\n", "\n")
+            .replace('\n', "\r\n")
+            .trim_end()
+            .strip_suffix("END:VCALENDAR")
+            .unwrap()
     );
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
