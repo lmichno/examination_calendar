@@ -1,3 +1,4 @@
+use std::future::{Future, IntoFuture};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +11,7 @@ use terminy::config::Config;
 use terminy::store::Db;
 use terminy::sync::{Metrics, Syncer};
 use terminy::web::{self, AppState};
+use tokio::task::JoinHandle;
 
 /// Public exam calendar.
 #[derive(Parser)]
@@ -109,13 +111,38 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("binding 0.0.0.0:{port}"))?;
-    tokio::spawn(Syncer::new(url, state.db.clone(), state.metrics.clone(), tz).run(sync_interval));
+    let sync_task = tokio::spawn(
+        Syncer::new(url, state.db.clone(), state.metrics.clone(), tz).run(sync_interval),
+    );
     tracing::info!(port, "listening");
-    axum::serve(listener, web::router(state))
+    let server = axum::serve(listener, web::router(state))
         .with_graceful_shutdown(shutdown.wait())
-        .await?;
+        .into_future();
+    run_until_exit(server, sync_task).await?;
     tracing::info!("shutdown complete");
     Ok(())
+}
+
+/// Runs the server until it stops (graceful shutdown: `Ok`). The sync task never ends on its own, so
+/// if it ends or panics the process fails and Docker restarts it, instead of serving stale data silently.
+async fn run_until_exit<S>(server: S, mut sync_task: JoinHandle<()>) -> anyhow::Result<()>
+where
+    S: Future<Output = std::io::Result<()>>,
+{
+    tokio::select! {
+        res = server => {
+            sync_task.abort();
+            res.context("server error")
+        }
+        res = &mut sync_task => {
+            let err = match res {
+                Ok(()) => anyhow::anyhow!("sync task ended unexpectedly"),
+                Err(e) => anyhow::Error::new(e).context("sync task failed"),
+            };
+            tracing::error!(error = %format!("{err:#}"), "sync task died, exiting");
+            Err(err)
+        }
+    }
 }
 
 struct ShutdownSignals {
@@ -172,4 +199,39 @@ async fn healthcheck(cfg: &Config) -> anyhow::Result<()> {
         resp.status()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn graceful_server_stop_is_ok() {
+        let sync = tokio::spawn(std::future::pending::<()>());
+        let server = async { Ok(()) };
+        assert!(run_until_exit(server, sync).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn panicking_sync_task_is_an_error() {
+        let sync = tokio::spawn(async { panic!("boom") });
+        let server = std::future::pending::<std::io::Result<()>>();
+        let err = run_until_exit(server, sync).await.unwrap_err();
+        assert!(format!("{err:#}").contains("sync task failed"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn finished_sync_task_is_an_error() {
+        let sync = tokio::spawn(async {});
+        let server = std::future::pending::<std::io::Result<()>>();
+        let err = run_until_exit(server, sync).await.unwrap_err();
+        assert!(format!("{err:#}").contains("ended unexpectedly"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn server_error_is_an_error() {
+        let sync = tokio::spawn(std::future::pending::<()>());
+        let server = async { Err(std::io::Error::other("bind")) };
+        assert!(run_until_exit(server, sync).await.is_err());
+    }
 }
