@@ -1,4 +1,4 @@
-FROM rust:1.100.1-alpine3.25@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b AS build
+FROM mirror.gcr.io/library/rust:1.100.1-alpine3.25@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b AS build
 # aws-lc-sys (rustls) and rusqlite (bundled) compile C: build-base gives gcc, make and musl-dev.
 RUN apk add --no-cache build-base
 # The image rustc is the pin. rust-toolchain.toml stays excluded: the official image is a minimal rustup profile
