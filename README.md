@@ -67,6 +67,19 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 Workflow `release`: test, build i push obrazu (tagi: pełny SHA oraz `vX.Y.Z`), wdrożenie przez SSH
-(środowisko `production`), GitHub Release z automatycznymi notatkami. CI (`ci`) na PR-ach buduje obraz bez pushu.
+(środowisko `production`), GitHub Release z automatycznymi notatkami. CI (`ci`) na PR-ach buduje obraz bez pushu i uruchamia go (smoke test: `--version`, healthcheck i udana
+synchronizacja kanału, co sprawdza też TLS i certyfikaty CA w distroless).
+
+### Pierwsze wydanie
+
+- Pakiet `terminy` w GHCR jest domyślnie prywatny: po pierwszym pushu obrazu ustaw go jako publiczny
+  (ustawienia pakietu), inaczej serwer nie pobierze obrazu.
+- Jeśli pierwsze wdrożenie padło na `pull` (pakiet był jeszcze prywatny), ustaw pakiet jako publiczny i uruchom
+  ponownie sam job `deploy` (Re-run jobs w przebiegu `release`), bez nowego tagu.
+- Sekret `DEPLOY_KNOWN_HOSTS` musi mieć postać `[host]:port`, bo port SSH jest niestandardowy, np.
+  `[pamelo.pl]:PORT ssh-ed25519 AAAA…` (sam `pamelo.pl ssh-ed25519 …` nie pasuje i weryfikacja klucza hosta odrzuci
+  połączenie).
+- Krok wdrożenia odrzuca puste `ICS_URL`, `PUBLIC_URL` bez `https://` oraz wartości ze znakami `$`, `#`, backtick
+  i nowej linii (compose interpoluje `$` i traktuje `#` jako komentarz w `env_file`).
 
 Licencja: MIT.
