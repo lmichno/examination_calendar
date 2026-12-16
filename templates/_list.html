@@ -1,0 +1,20 @@
+{% macro row(e) %}<li{% if e.extra %} class="x"{% endif %}><time datetime="{{ e.iso_date }}"><span>{{ e.dow }}</span>{{ e.day }}</time><div><h3>{{ e.title }}{% if e.extra %} <span class="tag">dodatkowe</span>{% endif %}</h3><p class="m">{{ e.meta }}</p>{% if !e.desc.is_empty() %}<p class="d">{{ e.desc }}</p>{% endif %}{% for n in e.notes %}<p class="n">{{ n }}</p>{% endfor %}</div></li>
+{% endmacro %}
+<section class="view-list" aria-label="Lista terminów">
+{%- for g in upcoming %}
+<h2>{{ g.label }}</h2>
+<ol>
+{% for e in g.entries %}{% call row(e) %}{% endcall %}{% endfor -%}
+</ol>
+{%- else %}
+<p class="empty">Brak nadchodzących terminów.</p>
+{%- endfor %}
+{%- if !past.is_empty() %}
+<details class="past">
+<summary class="btn">Minione ({{ past.len() }})</summary>
+<ol>
+{% for e in past %}{% call row(e) %}{% endcall %}{% endfor -%}
+</ol>
+</details>
+{%- endif %}
+</section>

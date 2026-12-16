@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="top">
+<h1>{{ title }}</h1>
+<nav class="switch" aria-label="Widok">
+<a class="sw-list" href="/?view=list"{% if show_list && !both %} aria-current="page"{% endif %}>Lista</a>
+<a class="sw-month" href="/?view=month"{% if show_month && !both %} aria-current="page"{% endif %}>Miesiąc</a>
+</nav>
+</header>
+<main>
+{% for b in banners %}
+<p class="banner {{ b.level }}" role="status">{{ b.text }}</p>
+{% endfor %}
+{% if show_list %}{% include "_list.html" %}{% endif %}
+{% if show_month %}{% include "_month.html" %}{% endif %}
+<section class="sub" aria-label="Subskrypcja kalendarza">
+<a class="btn pri" href="{{ webcal }}">Dodaj do kalendarza</a>
+<details>
+<summary>Jak to działa?</summary>
+<p><b>iPhone, iPad:</b> stuknij „Dodaj do kalendarza” i potwierdź subskrypcję.</p>
+<p><b>Android:</b> otwórz Kalendarz Google w przeglądarce, przy „Inne kalendarze” wybierz „+” → „Dodaj z adresu URL” i wklej:</p>
+<p><code>{{ feed_url }}</code></p>
+<p>Terminy same się odświeżają w Twoim kalendarzu.</p>
+</details>
+</section>
+</main>
+<footer>
+{% if !links.is_empty() %}
+<ul class="links">
+{% for l in links %}<li><a href="{{ l.url }}">{{ l.label }}</a></li>
+{% endfor %}</ul>
+{% endif %}
+{% if stale %}<p class="stale" role="alert">Dane mogą być nieaktualne</p>{% endif %}
+<p>Ostatnia aktualizacja: {{ updated }}</p>
+</footer>
+{% endblock %}

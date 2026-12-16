@@ -1,0 +1,19 @@
+<section class="view-month" aria-labelledby="mt">
+<div class="mhead">
+<a class="btn" href="/?month={{ month.prev }}" aria-label="Poprzedni miesiąc">‹</a>
+<h2 id="mt">{{ month.title }}</h2>
+<a class="btn" href="/?month={{ month.next }}" aria-label="Następny miesiąc">›</a>
+</div>
+<table class="grid">
+<thead><tr>{% for d in days %}<th scope="col">{{ d }}</th>{% endfor %}</tr></thead>
+<tbody>
+{%- for w in month.weeks %}
+<tr>
+{%- for d in w %}
+<td{% if !d.in_month %} class="out"{% elif d.today %} class="today" aria-current="date"{% endif %}><span>{{ d.num }}</span>{% for e in d.entries %}<details{% if e.extra %} class="x"{% endif %}><summary>{{ e.title }}</summary><p>{{ e.meta }}</p>{% if e.extra %}<p><span class="tag">dodatkowe</span></p>{% endif %}{% if !e.desc.is_empty() %}<p class="d">{{ e.desc }}</p>{% endif %}{% for n in e.notes %}<p class="n">{{ n }}</p>{% endfor %}</details>{% endfor %}</td>
+{%- endfor %}
+</tr>
+{%- endfor %}
+</tbody>
+</table>
+</section>
