@@ -70,8 +70,12 @@ jobs:
           set -euo pipefail
           umask 077
           trap 'rm -f key known_hosts app.env' EXIT
+          [ -n "$ICS_URL" ] || { echo "ICS_URL is empty (set it in the production environment variables)" >&2; exit 1; }
+          case "$PUBLIC_URL" in https://*) ;; *) echo "PUBLIC_URL must start with https://" >&2; exit 1;; esac
           for v in "$ICS_URL" "$PUBLIC_URL" "$SITE_TITLE"; do
             case "$v" in *$'\n'*|*$'\r'*) echo "newline in app.env value" >&2; exit 1;; esac
+            # compose env_file interpolates $ and treats # as a comment; a backtick breaks quoting.
+            case "$v" in *'$'*|*'#'*|*'`'*) echo 'app.env value contains $, # or a backtick' >&2; exit 1;; esac
           done
           printf '%s\n' "$DEPLOY_SSH_KEY" > key
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > known_hosts
