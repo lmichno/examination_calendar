@@ -14,8 +14,13 @@ Spec: `docs/superpowers/specs/2026-12-15-terminy-design.md`.
 MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 bash -lc 'cd /mnt/c/<ścieżka>/examination_calendar && CARGO_TARGET_DIR=$HOME/target/terminy cargo test --locked'
 ```
 
-- Brak Dockera lokalnie: build obrazu weryfikuje CI na PR.
+- Brak Dockera lokalnie: build obrazu i smoke test (start kontenera, healthcheck, sync prawdziwego kanału Google)
+  robi CI na PR. Wymagany check `ci` (ruleset `main`), merge tylko squash.
 - Przed commitem: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`.
+- Końce linii: `.gitattributes` wymusza LF. Fixture'y `.ics` w testach nie mogą zależeć od CRLF (CI ma LF).
+- Toolchain przypięty w `rust-toolchain.toml`, `ci.yml`, `release.yml` i `Dockerfile`; podbijać wszędzie naraz.
+- Merge do `main` niczego nie wdraża. Wdraża tylko tag `v*` (ruleset: tagi tworzy wyłącznie admin), sekrety
+  środowiska `production` są dostępne tylko dla tagów `v*`.
 
 ## Dane na produkcji
 
@@ -30,6 +35,10 @@ ssh vps 'sudo terminy backup /data/manual-<YYYY-MM-DD>.db'  # przed hurtowymi zm
 ```
 
 - Dopiski przypina się do UID zdarzenia Google, własne terminy to `event add`.
+- Pusty kanał Google przy niepustej bazie jest traktowany jako błąd (dane zostają). Świadome wyczyszczenie:
+  `sudo terminy sync --allow-empty`.
+- Backup bazy robi nocny `pamelo-backup` z vps-iac (etykieta `pamelo.backup=sqlite`), odtwarzanie: `docs/runbooks/restore.md` w vps-iac.
+- Monitoring: scrape `terminy-prod-app` (metryki `terminy_*`), alerty `terminy-down` i `terminy-sync-stale` w vps-iac.
 - Nie czytaj `app.env` ani środowiska kontenera (`ICS_URL` siedzi w zmiennych środowiska GitHub `production`, żeby kanał dało się zmienić bez commita; sam kanał jest publiczny).
 
 ## Obraz i wdrożenie
