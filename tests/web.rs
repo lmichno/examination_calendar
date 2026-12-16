@@ -125,6 +125,20 @@ async fn view_param_sets_cookie_and_redirects() {
 }
 
 #[tokio::test]
+async fn view_redirect_keeps_valid_month_only() {
+    let resp = get(state_with(seeded()), "/?view=month&month=2027-03").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_str(&resp, header::LOCATION), "/?month=2027-03");
+    assert!(header_str(&resp, header::SET_COOKIE).contains("view=month"));
+
+    let resp = get(state_with(seeded()), "/?month=2027-03&view=list").await;
+    assert_eq!(header_str(&resp, header::LOCATION), "/?month=2027-03");
+
+    let resp = get(state_with(seeded()), "/?view=month&month=%0d%0aevil").await;
+    assert_eq!(header_str(&resp, header::LOCATION), "/");
+}
+
+#[tokio::test]
 async fn invalid_view_param_is_ignored() {
     let resp = get(state_with(seeded()), "/?view=evil").await;
     assert_eq!(resp.status(), StatusCode::OK);

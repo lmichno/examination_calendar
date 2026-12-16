@@ -315,12 +315,14 @@ async fn index(
             "view={}; Max-Age={VIEW_COOKIE_MAX_AGE}; Path=/; SameSite=Lax; HttpOnly",
             view.as_str()
         );
+        // Only a validated month is echoed back, so the target stays a fixed-shape local path.
+        let location = match query_param(query, "month").and_then(parse_month) {
+            Some((y, m)) => format!("/?month={y:04}-{m:02}"),
+            None => "/".to_string(),
+        };
         return (
             StatusCode::SEE_OTHER,
-            [
-                (header::LOCATION, "/".to_string()),
-                (header::SET_COOKIE, cookie),
-            ],
+            [(header::LOCATION, location), (header::SET_COOKIE, cookie)],
         )
             .into_response();
     }
