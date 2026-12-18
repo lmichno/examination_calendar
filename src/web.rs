@@ -152,12 +152,14 @@ fn cookie_view(headers: &HeaderMap) -> Option<View> {
     cookie_value(headers, "view").and_then(View::parse)
 }
 
-/// Group number 1..=255 (no sign, no leading `+`).
+/// Group number 1..=MAX_GROUP (digits only, no sign).
 fn parse_group(s: &str) -> Option<u8> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    s.parse().ok().filter(|&g| g >= 1)
+    s.parse()
+        .ok()
+        .filter(|&g| (1..=crate::groups::MAX_GROUP).contains(&g))
 }
 
 fn cookie_group(headers: &HeaderMap) -> Option<u8> {
@@ -435,7 +437,7 @@ async fn index(
     let is_current = (grid.year, grid.month) == (today.year(), today.month());
     let empty_hint =
         if is_current && !agenda::has_upcoming_in_month(&entries, grid.year, grid.month, now, tz) {
-            agenda::next_upcoming(&entries, now, tz).map(|e| {
+            agenda::next_upcoming(&entries, now).map(|e| {
                 let d = e.starts_at.with_timezone(&tz).date_naive();
                 EmptyHint {
                     date: agenda::day_genitive(d),

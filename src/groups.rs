@@ -3,6 +3,9 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 
+/// Highest accepted group number: guards against room numbers and typos ("gr. 122").
+pub const MAX_GROUP: u8 = 30;
+
 /// Inclusive range of group numbers, `from <= to`, both >= 1. Serializes as `"5-8"` / `"3"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupRange {
@@ -18,7 +21,7 @@ impl GroupRange {
     fn new(from: u32, to: u32) -> Option<GroupRange> {
         let from = u8::try_from(from).ok()?;
         let to = u8::try_from(to).ok()?;
-        (from >= 1 && from <= to).then_some(GroupRange { from, to })
+        (from >= 1 && from <= to && to <= MAX_GROUP).then_some(GroupRange { from, to })
     }
 
     /// `"5"`, `"5-8"` or `"5–8"`; 0, reversed ranges and anything else are rejected.
@@ -61,7 +64,34 @@ pub fn parse_title(title: &str) -> Option<GroupRange> {
     (0..chars.len())
         .filter(|&i| i == 0 || !chars[i - 1].is_alphabetic())
         .filter_map(|i| marker_end(&chars, i))
-        .find_map(|j| parse_numbers(&chars, skip_ws(&chars, j)).map(|(r, _)| r))
+        .find_map(|j| {
+            parse_numbers(&chars, skip_ws(&chars, j))
+                .filter(|&(_, end)| !lists_more_groups(&chars, end))
+                .map(|(r, _)| r)
+        })
+}
+
+/// Whether the marker goes on with more groups we cannot represent ("1-4, 7", "3 i 5", "2/3",
+/// "5—8"). Such a marker is ignored, so the event is shown to everyone rather than hidden from
+/// some of the groups it is for.
+fn lists_more_groups(chars: &[char], end: usize) -> bool {
+    let i = skip_ws(chars, end);
+    let digit_at = |k: usize| {
+        chars
+            .get(skip_ws(chars, k))
+            .is_some_and(|c| c.is_ascii_digit())
+    };
+    match chars.get(i) {
+        Some('—' | '−' | '/' | '+' | '&') => true,
+        Some(',' | ';') => digit_at(i + 1),
+        Some(_) => ["i", "oraz", "lub"].iter().any(|w| {
+            let w: Vec<char> = w.chars().collect();
+            chars[i..].starts_with(&w)
+                && chars.get(i + w.len()).is_some_and(|c| c.is_whitespace())
+                && digit_at(i + w.len())
+        }),
+        None => false,
+    }
 }
 
 /// Index just past a marker starting at `i`, if there is one.
@@ -119,6 +149,8 @@ mod tests {
         assert_eq!(parse_title("Lab gr.7"), r(7, 7));
         assert_eq!(parse_title("Lab Gr. 7"), r(7, 7));
         assert_eq!(parse_title("(GRUPY 5-8) MROŻEK"), r(5, 8));
+        assert_eq!(parse_title("SO GRUPA 3, sala 12"), r(3, 3));
+        assert_eq!(parse_title("SO GRUPY 1-4 i wykład"), r(1, 4));
     }
 
     #[test]
@@ -132,6 +164,15 @@ mod tests {
             "grupowe 3",
             "integr. 3",
             "GRUPY 999",
+            "gr. 122",
+            "GRUPY 5—8",
+            "GRUPY 5−8",
+            "GRUPY 1-4, 7",
+            "GRUPY 1-4,7",
+            "GRUPA 3 i 5",
+            "GRUPY 1-4 oraz 7",
+            "gr. 2/3",
+            "gr. 2+3",
         ] {
             assert_eq!(parse_title(t), None, "{t}");
         }
@@ -145,6 +186,8 @@ mod tests {
         assert_eq!(GroupRange::parse_spec("8-5"), None);
         assert_eq!(GroupRange::parse_spec("0"), None);
         assert_eq!(GroupRange::parse_spec("x"), None);
+        assert_eq!(GroupRange::parse_spec("31"), None);
+        assert_eq!(GroupRange::parse_spec("30").unwrap().to_string(), "30");
         assert_eq!(GroupRange::parse_spec(""), None);
     }
 

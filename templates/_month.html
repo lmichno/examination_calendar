@@ -5,7 +5,7 @@
 <h2 id="mt">{{ month.title }}</h2>
 <a class="btn" href="/?month={{ month.next }}" aria-label="{{ month.next_label }}">›{% if month.next_count > 0 %}<span class="badge">{{ month.next_count }}</span>{% endif %}</a>
 </div>
-{% if let Some(h) = month.empty_hint %}<p class="hint">Brak egzaminów w tym miesiącu · najbliższy: <a href="/?month={{ h.month }}">{{ h.date }}</a></p>{% endif %}
+{% if let Some(h) = month.empty_hint %}<p class="hint">Brak kolejnych egzaminów w tym miesiącu · najbliższy: <a href="/?month={{ h.month }}">{{ h.date }}</a></p>{% endif %}
 <table class="grid">
 <thead><tr>{% for d in days %}<th scope="col">{{ d }}</th>{% endfor %}</tr></thead>
 <tbody>

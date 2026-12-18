@@ -436,7 +436,13 @@ async fn group_param_sets_cookie_and_redirects() {
 
 #[tokio::test]
 async fn invalid_group_param_is_ignored() {
-    for bad in ["/?group=abc", "/?group=0", "/?group=-1", "/?group=256"] {
+    for bad in [
+        "/?group=abc",
+        "/?group=0",
+        "/?group=-1",
+        "/?group=256",
+        "/?group=31",
+    ] {
         let resp = get(state_with(grouped()), bad).await;
         assert_eq!(resp.status(), StatusCode::OK, "{bad}");
         assert!(resp.headers().get(header::SET_COOKIE).is_none(), "{bad}");
@@ -544,14 +550,17 @@ async fn empty_month_hint() {
         Utc.with_ymd_and_hms(2027, 2, 20, 8, 0, 0).unwrap(),
     )];
     let html = body(get(state_with(db_with(&events)), "/").await).await;
-    assert!(html.contains("Brak egzaminów w tym miesiącu"), "{html}");
+    assert!(
+        html.contains("Brak kolejnych egzaminów w tym miesiącu"),
+        "{html}"
+    );
     assert!(html.contains(r#"<a href="/?month=2027-02">20 lutego</a>"#));
 
     let html = body(get(state_with(db_with(&events)), "/?month=2027-03").await).await;
-    assert!(!html.contains("Brak egzaminów w tym miesiącu"));
+    assert!(!html.contains("Brak kolejnych egzaminów w tym miesiącu"));
 
     let html = body(get(state_with(seeded()), "/").await).await;
-    assert!(!html.contains("Brak egzaminów w tym miesiącu"));
+    assert!(!html.contains("Brak kolejnych egzaminów w tym miesiącu"));
 }
 
 #[tokio::test]
@@ -583,6 +592,9 @@ async fn month_section_has_mobile_list() {
 async fn empty_month_hint_replaces_empty_month_list_text() {
     let events = [gev("a", "Jedyny", feb(20))];
     let html = get_with_cookie(db_with(&events), "/", "view=month").await;
-    assert!(html.contains("Brak egzaminów w tym miesiącu"), "{html}");
+    assert!(
+        html.contains("Brak kolejnych egzaminów w tym miesiącu"),
+        "{html}"
+    );
     assert!(!html.contains("Brak terminów w tym miesiącu"), "{html}");
 }

@@ -55,7 +55,8 @@ Pusty kanał (0 zdarzeń) przy niepustej bazie to błąd: synchronizacja nic nie
 nieaktualnych danych. Świadome wyczyszczenie zdarzeń Google: `terminy admin sync --allow-empty`.
 
 Grupy: tytuł z „GRUPY 5-8”, „GRUPA 3”, „gr. 2-4” albo „gr. 3” przypisuje termin do grup (wielkość liter
-bez znaczenia); bez oznaczenia termin jest dla wszystkich. Gdy tytuł się myli, `group set` nadpisuje grupy
+bez znaczenia, grupy 1–30); bez oznaczenia termin jest dla wszystkich. Oznaczenie, którego nie da się
+zapisać jednym zakresem („GRUPY 1-4, 7”, „GRUPA 3 i 5”, „gr. 2/3”), jest ignorowane: termin widzą wszyscy. Gdy tytuł się myli, `group set` nadpisuje grupy
 dla UID, `all` = dla wszystkich. Student wybiera grupę na stronie, a link do subskrypcji ją zawiera.
 
 Szczegóły: `terminy admin <komenda> --help`. Na produkcji wrapper `sudo terminy <komenda>` (patrz `CLAUDE.md`).

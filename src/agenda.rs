@@ -247,16 +247,13 @@ pub fn has_upcoming_in_month(
         .any(|e| starts_in_month(e, year, month, tz) && is_upcoming(e, now, tz))
 }
 
-/// Earliest-starting upcoming entry.
-pub fn next_upcoming(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> Option<&Entry> {
-    entries
-        .iter()
-        .filter(|e| is_upcoming(e, now, tz))
-        .min_by(|a, b| {
-            a.starts_at
-                .cmp(&b.starts_at)
-                .then_with(|| a.title.cmp(&b.title))
-        })
+/// Earliest entry that has not started yet (a running one is not "next").
+pub fn next_upcoming(entries: &[Entry], now: DateTime<Utc>) -> Option<&Entry> {
+    entries.iter().filter(|e| e.starts_at > now).min_by(|a, b| {
+        a.starts_at
+            .cmp(&b.starts_at)
+            .then_with(|| a.title.cmp(&b.title))
+    })
 }
 
 /// Notes whose `google_uid` matches no current Google event.
@@ -824,7 +821,17 @@ mod tests {
         assert!(has_upcoming_in_month(&es, 2027, 1, now(), tz));
         let only_past = merge(&[gev("p", None, "P", utc(2027, 1, 5, 8, 0))], &[], &[], &[]);
         assert!(!has_upcoming_in_month(&only_past, 2027, 1, now(), tz));
-        assert_eq!(next_upcoming(&es, now(), tz).unwrap().title, "Styczeń");
+        assert_eq!(next_upcoming(&es, now()).unwrap().title, "Styczeń");
+        // An entry already running (started before now) is not "next".
+        let mut running = gev("r", None, "Trwa", utc(2027, 1, 8, 8, 0));
+        running.ends_at = Some(utc(2027, 1, 12, 8, 0));
+        let es2 = merge(
+            &[running, gev("f", None, "Potem", utc(2027, 2, 1, 8, 0))],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(next_upcoming(&es2, now()).unwrap().title, "Potem");
         assert_eq!(max_group(&es, now(), tz), Some(9));
         let past_grouped = merge(
             &[gev("p", None, "P (GRUPA 12)", utc(2027, 1, 5, 8, 0))],
