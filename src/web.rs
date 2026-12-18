@@ -16,7 +16,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::agenda::{self, Entry, Source};
 use crate::config::Config;
-use crate::model::{Announcement, ExtraEvent, GoogleEvent, Link, Note, SyncState};
+use crate::model::{Announcement, ExtraEvent, GoogleEvent, GroupOverride, Link, Note, SyncState};
 use crate::store::{Db, SharedDb};
 use crate::sync;
 
@@ -73,6 +73,7 @@ struct Snapshot {
     google: Vec<GoogleEvent>,
     extras: Vec<ExtraEvent>,
     notes: Vec<Note>,
+    overrides: Vec<GroupOverride>,
     announcements: Vec<Announcement>,
     links: Vec<Link>,
     sync: SyncState,
@@ -91,6 +92,7 @@ fn snapshot(db: &SharedDb) -> Result<Snapshot, Response> {
             google: db.google_events()?,
             extras: db.extra_events()?,
             notes: db.notes()?,
+            overrides: db.group_overrides()?,
             announcements: db.announcements()?,
             links: db.links()?,
             sync: db.sync_state()?,
@@ -334,7 +336,7 @@ async fn index(
         Err(resp) => return resp,
     };
 
-    let entries = agenda::merge(&data.google, &data.extras, &data.notes);
+    let entries = agenda::merge(&data.google, &data.extras, &data.notes, &data.overrides);
     let list = agenda::list_view(&entries, now, tz);
     let today = now.with_timezone(&tz).date_naive();
     let (year, month) = query_param(query, "month")
@@ -437,7 +439,7 @@ async fn calendar_ics(State(st): State<AppState>) -> Response {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let entries = agenda::merge(&data.google, &data.extras, &data.notes);
+    let entries = agenda::merge(&data.google, &data.extras, &data.notes, &data.overrides);
     let host = public_authority(&st.cfg)
         .split('/')
         .next()

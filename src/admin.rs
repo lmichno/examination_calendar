@@ -347,7 +347,7 @@ fn list(db: &Db, tz: Tz, now: DateTime<Utc>, all: bool, json: bool) -> Res<()> {
     let notes = db.notes()?;
     let announcements = db.announcements()?;
     let links = db.links()?;
-    let mut entries = agenda::merge(&google, &extras, &notes);
+    let mut entries = agenda::merge(&google, &extras, &notes, &db.group_overrides()?);
     if !all {
         let from = today_start(now, tz)?;
         entries.retain(|e| e.effective_end(tz) > from);

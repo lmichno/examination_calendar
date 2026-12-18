@@ -1,6 +1,7 @@
 //! Pure presentation logic: merge, announcements, countdown, list and month views.
 
-use crate::model::{Announcement, ExtraEvent, GoogleEvent, Note};
+use crate::groups::{GroupRange, parse_title};
+use crate::model::{Announcement, ExtraEvent, GoogleEvent, GroupOverride, Note};
 use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Serialize;
@@ -23,6 +24,8 @@ pub struct Entry {
     pub location: Option<String>,
     pub description: Option<String>,
     pub notes: Vec<String>,
+    /// Groups the entry is for; `None` = everyone.
+    pub groups: Option<GroupRange>,
 }
 
 /// End used for "upcoming" and for intersecting grid days (exclusive).
@@ -69,6 +72,26 @@ const MONTHS: [&str; 12] = [
     "grudzień",
 ];
 
+const MONTHS_GEN: [&str; 12] = [
+    "stycznia",
+    "lutego",
+    "marca",
+    "kwietnia",
+    "maja",
+    "czerwca",
+    "lipca",
+    "sierpnia",
+    "września",
+    "października",
+    "listopada",
+    "grudnia",
+];
+
+/// "20 stycznia".
+pub fn day_genitive(d: NaiveDate) -> String {
+    format!("{} {}", d.day(), MONTHS_GEN[d.month0() as usize])
+}
+
 fn month_name(month: u32) -> &'static str {
     MONTHS[(month as usize).saturating_sub(1) % 12]
 }
@@ -89,7 +112,13 @@ fn sort_entries(v: &mut [Entry]) {
     });
 }
 
-pub fn merge(google: &[GoogleEvent], extras: &[ExtraEvent], notes: &[Note]) -> Vec<Entry> {
+/// Google entries take groups from a manual override when there is one, else from the title.
+pub fn merge(
+    google: &[GoogleEvent],
+    extras: &[ExtraEvent],
+    notes: &[Note],
+    overrides: &[GroupOverride],
+) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::with_capacity(google.len() + extras.len());
     for g in google {
         let key = match &g.recurrence_id {
@@ -110,6 +139,10 @@ pub fn merge(google: &[GoogleEvent], extras: &[ExtraEvent], notes: &[Note]) -> V
                 .filter(|n| n.google_uid == g.uid)
                 .map(|n| n.text.clone())
                 .collect(),
+            groups: overrides
+                .iter()
+                .find(|o| o.google_uid == g.uid)
+                .map_or_else(|| parse_title(&g.title), |o| o.groups),
         });
     }
     for e in extras {
@@ -123,10 +156,80 @@ pub fn merge(google: &[GoogleEvent], extras: &[ExtraEvent], notes: &[Note]) -> V
             location: e.data.location.clone(),
             description: e.data.description.clone(),
             notes: Vec::new(),
+            groups: parse_title(&e.data.title),
         });
     }
     sort_entries(&mut out);
     out
+}
+
+/// Overrides whose `google_uid` matches no current Google event.
+pub fn orphan_overrides<'a>(
+    overrides: &'a [GroupOverride],
+    google: &[GoogleEvent],
+) -> Vec<&'a GroupOverride> {
+    overrides
+        .iter()
+        .filter(|o| !google.iter().any(|g| g.uid == o.google_uid))
+        .collect()
+}
+
+/// `None` keeps everything; otherwise drops entries for other groups (ungrouped entries stay).
+pub fn filter_group(mut entries: Vec<Entry>, group: Option<u8>) -> Vec<Entry> {
+    if let Some(g) = group {
+        entries.retain(|e| e.groups.is_none_or(|r| r.contains(g)));
+    }
+    entries
+}
+
+fn is_upcoming(e: &Entry, now: DateTime<Utc>, tz: Tz) -> bool {
+    e.effective_end(tz) > now
+}
+
+fn starts_in_month(e: &Entry, year: i32, month: u32, tz: Tz) -> bool {
+    let d = e.starts_at.with_timezone(&tz).date_naive();
+    d.year() == year && d.month() == month
+}
+
+/// Highest group number among upcoming entries.
+pub fn max_group(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> Option<u8> {
+    entries
+        .iter()
+        .filter(|e| is_upcoming(e, now, tz))
+        .filter_map(|e| e.groups.map(|g| g.to))
+        .max()
+}
+
+/// Entries starting (local time) in the given month.
+pub fn count_in_month(entries: &[Entry], year: i32, month: u32, tz: Tz) -> usize {
+    entries
+        .iter()
+        .filter(|e| starts_in_month(e, year, month, tz))
+        .count()
+}
+
+pub fn has_upcoming_in_month(
+    entries: &[Entry],
+    year: i32,
+    month: u32,
+    now: DateTime<Utc>,
+    tz: Tz,
+) -> bool {
+    entries
+        .iter()
+        .any(|e| starts_in_month(e, year, month, tz) && is_upcoming(e, now, tz))
+}
+
+/// Earliest-starting upcoming entry.
+pub fn next_upcoming(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> Option<&Entry> {
+    entries
+        .iter()
+        .filter(|e| is_upcoming(e, now, tz))
+        .min_by(|a, b| {
+            a.starts_at
+                .cmp(&b.starts_at)
+                .then_with(|| a.title.cmp(&b.title))
+        })
 }
 
 /// Notes whose `google_uid` matches no current Google event.
@@ -191,7 +294,7 @@ pub fn list_view(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> ListView {
         } else if d <= next_sunday {
             "Przyszły tydzień".to_string()
         } else {
-            format!("{} {}", month_name(d.month()), d.year())
+            format!("{} {}", capitalize(month_name(d.month())), d.year())
         };
         match upcoming.last_mut() {
             Some(g) if g.label == label => g.entries.push(e),
@@ -363,7 +466,7 @@ mod tests {
     }
 
     fn entry(title: &str, start: DateTime<Utc>) -> Entry {
-        merge(&[gev(title, None, title, start)], &[], &[]).remove(0)
+        merge(&[gev(title, None, title, start)], &[], &[], &[]).remove(0)
     }
 
     fn note(id: i64, uid: &str, text: &str) -> Note {
@@ -383,7 +486,7 @@ mod tests {
         ];
         let e = [extra(7, "Konsultacje", utc(2027, 1, 11, 7, 0))];
         let n = [note(1, "u1", "sala 12")];
-        let out = merge(&g, &e, &n);
+        let out = merge(&g, &e, &n, &[]);
         assert_eq!(out.len(), 4);
         assert_eq!(out[0].key, "extra-7");
         assert_eq!(out[0].source, Source::Extra);
@@ -453,7 +556,7 @@ mod tests {
         ];
         let v = list_view(&es, now(), Warsaw);
         let labels: Vec<&str> = v.upcoming.iter().map(|g| g.label.as_str()).collect();
-        assert_eq!(labels, ["Przyszły tydzień", "styczeń 2027", "luty 2027"]);
+        assert_eq!(labels, ["Przyszły tydzień", "Styczeń 2027", "Luty 2027"]);
         assert!(v.past.is_empty());
     }
 
@@ -463,6 +566,7 @@ mod tests {
         g.ends_at = Some(utc(2027, 1, 12, 8, 0));
         let es = merge(
             &[g, gev("y", None, "Dziś", utc(2027, 1, 10, 15, 0))],
+            &[],
             &[],
             &[],
         );
@@ -520,7 +624,7 @@ mod tests {
         // 23:00-01:00 Warsaw on 5-6 Feb
         let mut b = gev("b", None, "Noc", utc(2027, 2, 5, 22, 0));
         b.ends_at = Some(utc(2027, 2, 6, 0, 0));
-        let es = merge(&[a, b], &[], &[]);
+        let es = merge(&[a, b], &[], &[], &[]);
         let g = month_grid(&es, 2027, 2, now(), Warsaw);
         let on = |d: u32| -> Vec<String> {
             g.weeks
@@ -551,7 +655,7 @@ mod tests {
     }
 
     fn entry_from(g: GoogleEvent) -> Entry {
-        merge(&[g], &[], &[]).remove(0)
+        merge(&[g], &[], &[], &[]).remove(0)
     }
 
     fn keys_on(g: &MonthGrid, month: u32, day: u32) -> Vec<String> {
@@ -625,5 +729,94 @@ mod tests {
             NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()
         );
         assert!(g.weeks.iter().flatten().all(|d| d.in_month));
+    }
+
+    // --- groups and month counters ---
+
+    fn titles(v: &[Entry]) -> Vec<&str> {
+        v.iter().map(|e| e.title.as_str()).collect()
+    }
+
+    #[test]
+    fn merge_uses_override_before_title() {
+        use crate::groups::GroupRange;
+        use crate::model::GroupOverride;
+        let t = utc(2027, 2, 1, 8, 0);
+        let g = [
+            gev("a", None, "SO 1 (GRUPY 5-8)", t),
+            gev("b", None, "SO 1 (GRUPY 1-4)", t),
+        ];
+        let o = [GroupOverride {
+            google_uid: "a".into(),
+            groups: None,
+        }];
+        let out = merge(&g, &[extra(1, "Lab gr. 2", t)], &[], &o);
+        let by = |title: &str| out.iter().find(|e| e.title == title).unwrap().groups;
+        assert_eq!(by("SO 1 (GRUPY 5-8)"), None);
+        assert_eq!(by("SO 1 (GRUPY 1-4)"), Some(GroupRange { from: 1, to: 4 }));
+        assert_eq!(by("Lab gr. 2"), Some(GroupRange { from: 2, to: 2 }));
+    }
+
+    #[test]
+    fn filter_group_keeps_ungrouped() {
+        let t = utc(2027, 2, 1, 8, 0);
+        let es = merge(
+            &[
+                gev("n", None, "Wszyscy", t),
+                gev("a", None, "SO (GRUPY 1-4)", t),
+                gev("b", None, "SO (GRUPY 5-8)", t),
+            ],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(titles(&filter_group(es.clone(), None)).len(), 3);
+        assert_eq!(
+            titles(&filter_group(es.clone(), Some(6))),
+            ["SO (GRUPY 5-8)", "Wszyscy"]
+        );
+        assert_eq!(titles(&filter_group(es, Some(9))), ["Wszyscy"]);
+    }
+
+    #[test]
+    fn month_counters() {
+        let tz = Warsaw;
+        let es = merge(
+            &[
+                gev("past", None, "Minione", utc(2027, 1, 5, 8, 0)),
+                gev("f1", None, "Luty 1 (gr. 3)", utc(2027, 2, 3, 8, 0)),
+                gev("f2", None, "Luty 2 (GRUPY 2-9)", utc(2027, 2, 20, 8, 0)),
+                gev("j", None, "Styczeń", utc(2027, 1, 20, 8, 0)),
+            ],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(count_in_month(&es, 2027, 2, tz), 2);
+        assert_eq!(count_in_month(&es, 2027, 3, tz), 0);
+        assert!(has_upcoming_in_month(&es, 2027, 1, now(), tz));
+        let only_past = merge(&[gev("p", None, "P", utc(2027, 1, 5, 8, 0))], &[], &[], &[]);
+        assert!(!has_upcoming_in_month(&only_past, 2027, 1, now(), tz));
+        assert_eq!(next_upcoming(&es, now(), tz).unwrap().title, "Styczeń");
+        assert_eq!(max_group(&es, now(), tz), Some(9));
+        let past_grouped = merge(
+            &[gev("p", None, "P (GRUPA 12)", utc(2027, 1, 5, 8, 0))],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(max_group(&past_grouped, now(), tz), None);
+    }
+
+    #[test]
+    fn genitive_day() {
+        assert_eq!(
+            day_genitive(NaiveDate::from_ymd_opt(2027, 1, 20).unwrap()),
+            "20 stycznia"
+        );
+        assert_eq!(
+            day_genitive(NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()),
+            "1 lutego"
+        );
     }
 }
