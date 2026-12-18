@@ -3,8 +3,8 @@
 <header class="top">
 <h1>{{ title }}</h1>
 <nav class="switch" aria-label="Widok">
-<a class="sw-list" href="/?view=list"{% if show_list && !both %} aria-current="page"{% endif %}>Lista</a>
-<a class="sw-month" href="/?view=month"{% if show_month && !both %} aria-current="page"{% endif %}>Miesiąc</a>
+<a class="sw-list" href="/?view=list{{ month_q }}"{% if show_list && !both %} aria-current="page"{% endif %}>Lista</a>
+<a class="sw-month" href="/?view=month{{ month_q }}"{% if show_month && !both %} aria-current="page"{% endif %}>Miesiąc</a>
 </nav>
 </header>
 <main>

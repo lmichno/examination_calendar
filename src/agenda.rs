@@ -216,6 +216,17 @@ pub fn max_group(entries: &[Entry], now: DateTime<Utc>, tz: Tz) -> Option<u8> {
         .max()
 }
 
+/// Entries starting (local time) in the given month, sorted.
+pub fn entries_in_month(entries: &[Entry], year: i32, month: u32, tz: Tz) -> Vec<Entry> {
+    let mut v: Vec<Entry> = entries
+        .iter()
+        .filter(|e| starts_in_month(e, year, month, tz))
+        .cloned()
+        .collect();
+    sort_entries(&mut v);
+    v
+}
+
 /// Entries starting (local time) in the given month.
 pub fn count_in_month(entries: &[Entry], year: i32, month: u32, tz: Tz) -> usize {
     entries

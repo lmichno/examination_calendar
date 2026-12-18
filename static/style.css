@@ -41,10 +41,10 @@ h1 { font-size: 1.25rem; margin: 0; }
 h2 { font-size: .95rem; font-weight: 600; color: var(--mu); margin: 1.5rem 0 .25rem; }
 h3 { font-size: 1rem; margin: 0; }
 .empty { margin-top: 1.5rem; color: var(--mu); }
-.view-list li { display: flex; gap: .9rem; padding: .75rem 0; border-bottom: 1px solid var(--ln); }
-.view-list time { flex: 0 0 2.5rem; text-align: center; font-size: 1.4rem; font-weight: 600; line-height: 1.15; }
-.view-list time span { display: block; font-size: .8rem; font-weight: 400; color: var(--mu); }
-.view-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.view-list li, .mlist li { display: flex; gap: .9rem; padding: .75rem 0; border-bottom: 1px solid var(--ln); }
+.view-list time, .mlist time { flex: 0 0 2.5rem; text-align: center; font-size: 1.4rem; font-weight: 600; line-height: 1.15; }
+.view-list time span, .mlist time span { display: block; font-size: .8rem; font-weight: 400; color: var(--mu); }
+.view-list li > div, .mlist li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .m, .d { color: var(--mu); font-size: .9rem; }
 .d { white-space: pre-line; }
 .n { margin-top: .3rem; padding-left: .6rem; border-left: 2px solid var(--ac); font-size: .9rem; }
@@ -68,7 +68,12 @@ code { overflow-wrap: anywhere; color: var(--fg); }
 
 .mhead { display: flex; align-items: center; justify-content: space-between; margin: 1.25rem 0 .5rem; }
 .mhead h2 { margin: 0; font-size: 1.15rem; color: var(--fg); }
-.mhead .btn { padding: .3rem .8rem; }
+.mhead .btn { position: relative; padding: .3rem .8rem; }
+.badge { position: absolute; top: -.5rem; right: -.5rem; min-width: 1.35rem; height: 1.35rem; padding: 0 .3rem;
+  border-radius: 1rem; background: var(--ac); color: var(--on); font-size: .75rem; font-weight: 700;
+  line-height: 1.35rem; text-align: center; }
+.hint { margin: 0 0 .75rem; color: var(--mu); }
+.mlist { display: none; }
 .grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .8rem; }
 .grid th { padding: .3rem; text-align: left; font-weight: 600; color: var(--mu); }
 .grid td { height: 6.5rem; padding: .25rem; vertical-align: top; border: 1px solid var(--ln); }
@@ -96,7 +101,6 @@ footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--ln); c
   .both .sw-month { background: var(--ac); color: var(--on); }
 }
 @media (max-width: 600px) {
-  .grid { font-size: .7rem; }
-  .grid td { height: 4.5rem; padding: .15rem; }
-  .grid summary { padding: 0 .15rem; }
+  .grid { display: none; }
+  .mlist { display: block; }
 }

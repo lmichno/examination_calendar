@@ -489,3 +489,92 @@ async fn feed_filters_by_group() {
     assert!(!g2.contains("GRUPY 5-8"));
     assert!(g2.contains("Analiza wsp"));
 }
+
+// --- month navigation ---
+
+fn db_with(events: &[GoogleEvent]) -> Db {
+    let mut db = Db::open_in_memory().unwrap();
+    db.replace_google_events(
+        events,
+        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        None,
+        None,
+        now() - Duration::minutes(5),
+    )
+    .unwrap();
+    db
+}
+
+fn feb(day: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2027, 2, day, 8, 0, 0).unwrap()
+}
+
+#[tokio::test]
+async fn next_month_badge_counts_filtered_entries() {
+    let events = [
+        gev("a", "Luty A", feb(3)),
+        gev("b", "Luty B (GRUPY 5-8)", feb(5)),
+    ];
+    let html = body(get(state_with(db_with(&events)), "/").await).await;
+    assert!(html.contains(r#"<span class="badge">2</span>"#), "{html}");
+    assert!(html.contains("Następny miesiąc, 2 terminy"));
+
+    let html = get_with_cookie(db_with(&events), "/", "group=1").await;
+    assert!(html.contains(r#"<span class="badge">1</span>"#), "{html}");
+    assert!(html.contains("Następny miesiąc, 1 termin\""));
+
+    let html = body(get(state_with(seeded()), "/").await).await;
+    assert!(!html.contains(r#"class="badge""#));
+}
+
+#[tokio::test]
+async fn badge_label_uses_polish_plural() {
+    let events: Vec<GoogleEvent> = (1..=12)
+        .map(|d| gev(&format!("e{d}"), &format!("E{d}"), feb(d)))
+        .collect();
+    let html = body(get(state_with(db_with(&events)), "/").await).await;
+    assert!(html.contains("Następny miesiąc, 12 terminów"), "{html}");
+}
+
+#[tokio::test]
+async fn empty_month_hint() {
+    let events = [gev(
+        "a",
+        "Jedyny",
+        Utc.with_ymd_and_hms(2027, 2, 20, 8, 0, 0).unwrap(),
+    )];
+    let html = body(get(state_with(db_with(&events)), "/").await).await;
+    assert!(html.contains("Brak egzaminów w tym miesiącu"), "{html}");
+    assert!(html.contains(r#"<a href="/?month=2027-02">20 lutego</a>"#));
+
+    let html = body(get(state_with(db_with(&events)), "/?month=2027-03").await).await;
+    assert!(!html.contains("Brak egzaminów w tym miesiącu"));
+
+    let html = body(get(state_with(seeded()), "/").await).await;
+    assert!(!html.contains("Brak egzaminów w tym miesiącu"));
+}
+
+#[tokio::test]
+async fn view_switch_keeps_month() {
+    let html = body(get(state_with(seeded()), "/?month=2027-03").await).await;
+    assert!(
+        html.contains(r#"href="/?view=list&#38;month=2027-03""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"href="/?view=month&#38;month=2027-03""#));
+    let html = body(get(state_with(seeded()), "/").await).await;
+    assert!(html.contains(r#"href="/?view=list""#));
+}
+
+#[tokio::test]
+async fn month_section_has_mobile_list() {
+    let events = [gev("a", "Lutowy egzamin", feb(3))];
+    let html = get_with_cookie(db_with(&events), "/?month=2027-02", "view=month").await;
+    let mlist = &html[html.find(r#"class="mlist""#).expect("mlist")..];
+    assert!(mlist.contains("Lutowy egzamin"));
+    let html = get_with_cookie(db_with(&events), "/?month=2027-03", "view=month").await;
+    assert!(html.contains("Brak terminów w tym miesiącu"));
+    // Without a cookie phones get the list view, so the month list is not sent.
+    let html = body(get(state_with(db_with(&events)), "/?month=2027-02").await).await;
+    assert!(!html.contains(r#"class="mlist""#));
+}

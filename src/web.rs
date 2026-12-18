@@ -221,6 +221,31 @@ struct MonthView {
     prev: String,
     next: String,
     weeks: Vec<Vec<DayView>>,
+    /// Entries in the next month (after the group filter); 0 = no badge.
+    next_count: usize,
+    /// aria-label of the "next" button.
+    next_label: String,
+    empty_hint: Option<EmptyHint>,
+    /// Entries starting in this month, for the narrow-screen list.
+    entries: Vec<EntryView>,
+}
+
+/// Shown when the current month has nothing left: link to the next entry's month.
+struct EmptyHint {
+    /// "20 lutego"
+    date: String,
+    /// "YYYY-MM"
+    month: String,
+}
+
+/// "1 termin", "2 terminy", "5 terminów", "12 terminów", "22 terminy".
+fn terms(n: usize) -> String {
+    let word = match (n % 10, n % 100) {
+        _ if n == 1 => "termin",
+        (2..=4, r) if !(12..=14).contains(&r) => "terminy",
+        _ => "terminów",
+    };
+    format!("{n} {word}")
 }
 
 struct BannerView {
@@ -252,6 +277,8 @@ struct IndexPage {
     links: Vec<LinkView>,
     updated: String,
     stale: bool,
+    /// "" or "&month=YYYY-MM" (a validated month from the URL), kept by the view switch.
+    month_q: String,
     /// Selected group, if any.
     group: Option<u8>,
     /// Empty = no selector.
@@ -400,10 +427,28 @@ async fn index(
     let entries = agenda::filter_group(all, group);
     let list = agenda::list_view(&entries, now, tz);
     let today = now.with_timezone(&tz).date_naive();
-    let (year, month) = query_param(query, "month")
-        .and_then(parse_month)
-        .unwrap_or((today.year(), today.month()));
+    let month_arg = query_param(query, "month").and_then(parse_month);
+    let (year, month) = month_arg.unwrap_or((today.year(), today.month()));
     let grid = agenda::month_grid(&entries, year, month, now, tz);
+    let next_count =
+        parse_month(&grid.next).map_or(0, |(y, m)| agenda::count_in_month(&entries, y, m, tz));
+    let is_current = (grid.year, grid.month) == (today.year(), today.month());
+    let empty_hint =
+        if is_current && !agenda::has_upcoming_in_month(&entries, grid.year, grid.month, now, tz) {
+            agenda::next_upcoming(&entries, now, tz).map(|e| {
+                let d = e.starts_at.with_timezone(&tz).date_naive();
+                EmptyHint {
+                    date: agenda::day_genitive(d),
+                    month: format!("{:04}-{:02}", d.year(), d.month()),
+                }
+            })
+        } else {
+            None
+        };
+    let month_entries = agenda::entries_in_month(&entries, grid.year, grid.month, tz)
+        .iter()
+        .map(|e| entry_view(e, now, tz, e.effective_end(tz) <= now))
+        .collect();
 
     let cookie = cookie_view(&headers);
     let stale = data
@@ -465,6 +510,14 @@ async fn index(
                         .collect()
                 })
                 .collect(),
+            next_count,
+            next_label: if next_count == 0 {
+                "Następny miesiąc".to_string()
+            } else {
+                format!("Następny miesiąc, {}", terms(next_count))
+            },
+            empty_hint,
+            entries: month_entries,
         },
         days: DAYS,
         webcal: format!("webcal://{authority}/calendar.ics{feed_q}"),
@@ -483,6 +536,7 @@ async fn index(
             |t| t.with_timezone(&tz).format("%d.%m.%Y %H:%M").to_string(),
         ),
         stale,
+        month_q: month_arg.map_or(String::new(), |(y, m)| format!("&month={y:04}-{m:02}")),
         group,
         groups,
     };
@@ -620,6 +674,22 @@ mod tests {
             "2027-13", "2027-00", "2027-1", "27-01", "2027_01", "+027-01", "abcd-ef", "",
         ] {
             assert_eq!(parse_month(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn terms_uses_polish_plural() {
+        for (n, want) in [
+            (1, "1 termin"),
+            (2, "2 terminy"),
+            (4, "4 terminy"),
+            (5, "5 terminów"),
+            (12, "12 terminów"),
+            (14, "14 terminów"),
+            (22, "22 terminy"),
+            (25, "25 terminów"),
+        ] {
+            assert_eq!(terms(n), want);
         }
     }
 
