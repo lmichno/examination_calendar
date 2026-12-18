@@ -18,7 +18,7 @@
 {%- endfor %}
 </tbody>
 </table>
-{% if !both %}{% if month.entries.is_empty() %}<p class="mlist empty">Brak terminów w tym miesiącu.</p>{% else %}
+{% if !both %}{% if month.entries.is_empty() %}{% if month.empty_hint.is_none() %}<p class="mlist empty">Brak terminów w tym miesiącu.</p>{% endif %}{% else %}
 <ol class="mlist">
 {% for e in month.entries %}{% call r::row(e) %}{% endcall %}{% endfor -%}
 </ol>{% endif %}{% endif %}

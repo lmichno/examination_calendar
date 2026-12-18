@@ -578,3 +578,11 @@ async fn month_section_has_mobile_list() {
     let html = body(get(state_with(db_with(&events)), "/?month=2027-02").await).await;
     assert!(!html.contains(r#"class="mlist""#));
 }
+
+#[tokio::test]
+async fn empty_month_hint_replaces_empty_month_list_text() {
+    let events = [gev("a", "Jedyny", feb(20))];
+    let html = get_with_cookie(db_with(&events), "/", "view=month").await;
+    assert!(html.contains("Brak egzaminów w tym miesiącu"), "{html}");
+    assert!(!html.contains("Brak terminów w tym miesiącu"), "{html}");
+}

@@ -1,12 +1,15 @@
 :root {
   --bg: #fff; --fg: #1b1c1f; --mu: #5b5e66; --ln: #e1e2e6; --sf: #f5f6f8;
   --ac: #1f4fd1; --on: #fff;
+  /* Warning banner: amber, distinct from the accent. Text/background contrast 7.4:1. */
+  --wn: #fff3d6; --on-wn: #7a4100; --wn-ln: #b45309;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #131417; --fg: #e7e7ea; --mu: #a2a5ad; --ln: #2d2f35; --sf: #1c1d21;
     --ac: #8db0ff; --on: #0f1730;
+    --wn: #3a2a00; --on-wn: #ffd27a; --wn-ln: #ffd27a;
   }
 }
 * { box-sizing: border-box; }
@@ -22,7 +25,7 @@ ol { list-style: none; margin: 0; padding: 0; }
   padding-bottom: .75rem; border-bottom: 1px solid var(--ln); }
 h1 { font-size: 1.25rem; margin: 0; }
 .switch { display: flex; flex: none; border: 1px solid var(--ln); border-radius: .5rem; overflow: hidden; }
-.switch a { padding: .4rem .85rem; color: var(--fg); text-decoration: none; font-size: .9rem; }
+.switch a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .85rem; color: var(--fg); text-decoration: none; font-size: .9rem; }
 .switch a + a { border-left: 1px solid var(--ln); }
 .switch [aria-current], .both .sw-list { background: var(--ac); color: var(--on); }
 
@@ -36,7 +39,7 @@ h1 { font-size: 1.25rem; margin: 0; }
 .groups nav [aria-current] { background: var(--ac); border-color: var(--ac); color: var(--on); }
 
 .banner { margin-top: 1rem; padding: .7rem 1rem; border: 1px solid var(--ac); border-radius: .5rem; }
-.banner.warning { background: var(--ac); color: var(--on); font-weight: 600; }
+.banner.warning { background: var(--wn); border-color: var(--wn-ln); color: var(--on-wn); font-weight: 600; }
 
 h2 { font-size: .95rem; font-weight: 600; color: var(--mu); margin: 1.5rem 0 .25rem; }
 h3 { font-size: 1rem; margin: 0; }
@@ -62,13 +65,14 @@ summary::-webkit-details-marker { display: none; }
 
 .sub { margin-top: 2rem; }
 .sub details { margin-top: .75rem; color: var(--mu); font-size: .9rem; }
-.sub summary { cursor: pointer; color: var(--ac); }
+.sub summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--ac); }
 .sub details p { margin-top: .5rem; }
-code { overflow-wrap: anywhere; color: var(--fg); }
+code { overflow-wrap: anywhere; color: var(--fg); user-select: all; -webkit-user-select: all; }
 
 .mhead { display: flex; align-items: center; justify-content: space-between; margin: 1.25rem 0 .5rem; }
 .mhead h2 { margin: 0; font-size: 1.15rem; color: var(--fg); }
-.mhead .btn { position: relative; padding: .3rem .8rem; }
+.mhead .btn { position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0 .8rem; }
 .badge { position: absolute; top: -.5rem; right: -.5rem; min-width: 1.35rem; height: 1.35rem; padding: 0 .3rem;
   border-radius: 1rem; background: var(--ac); color: var(--on); font-size: .75rem; font-weight: 700;
   line-height: 1.35rem; text-align: center; }
@@ -101,6 +105,7 @@ footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--ln); c
   .both .sw-month { background: var(--ac); color: var(--on); }
 }
 @media (max-width: 600px) {
+  h1 { font-size: 1.05rem; }
   .grid { display: none; }
   .mlist { display: block; }
 }
