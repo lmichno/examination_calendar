@@ -8,6 +8,15 @@
 </nav>
 </header>
 <main>
+{% if !groups.is_empty() %}
+<details class="groups"{% if group.is_none() %} open{% endif %}>
+<summary>{% if let Some(g) = group %}Grupa {{ g }} · zmień{% else %}Twoja grupa{% endif %}</summary>
+<nav aria-label="Twoja grupa">
+<a href="/?group=all"{% if group.is_none() %} aria-current="true"{% endif %}>Wszystkie</a>
+{% for c in groups %}<a href="/?group={{ c.n }}"{% if c.active %} aria-current="true"{% endif %}>{{ c.n }}</a>
+{% endfor %}</nav>
+</details>
+{% endif %}
 {% for b in banners %}
 <p class="banner {{ b.level }}" role="status">{{ b.text }}</p>
 {% endfor %}

@@ -26,6 +26,15 @@ h1 { font-size: 1.25rem; margin: 0; }
 .switch a + a { border-left: 1px solid var(--ln); }
 .switch [aria-current], .both .sw-list { background: var(--ac); color: var(--on); }
 
+.groups { margin-top: 1rem; }
+.groups summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer;
+  color: var(--ac); font-weight: 600; }
+.groups nav { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .25rem; }
+.groups nav a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px;
+  min-height: 44px; padding: 0 .75rem; border: 1px solid var(--ln); border-radius: .5rem;
+  color: var(--fg); text-decoration: none; }
+.groups nav [aria-current] { background: var(--ac); border-color: var(--ac); color: var(--on); }
+
 .banner { margin-top: 1rem; padding: .7rem 1rem; border: 1px solid var(--ac); border-radius: .5rem; }
 .banner.warning { background: var(--ac); color: var(--on); font-weight: 600; }
 

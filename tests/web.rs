@@ -390,3 +390,102 @@ async fn page_weight_under_50kb() {
     );
     assert!(total < 50_000, "html={} css={}", html.len(), css.len());
 }
+
+// --- groups ---
+
+/// Two events split by group plus one for everyone, all upcoming.
+fn grouped() -> Db {
+    let mut db = Db::open_in_memory().unwrap();
+    db.replace_google_events(
+        &[
+            gev("a", "SO 1 (GRUPY 1-4)", now() + Duration::days(3)),
+            gev("b", "SO 1 (GRUPY 5-8)", now() + Duration::days(4)),
+            gev("c", "Analiza wspólna", now() + Duration::days(5)),
+        ],
+        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        None,
+        None,
+        now() - Duration::minutes(5),
+    )
+    .unwrap();
+    db
+}
+
+async fn get_with_cookie(db: Db, uri: &str, cookie: &str) -> String {
+    let req = Request::get(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    body(send(state_with(db), req).await).await
+}
+
+#[tokio::test]
+async fn group_param_sets_cookie_and_redirects() {
+    let resp = get(state_with(grouped()), "/?group=5").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_str(&resp, header::LOCATION), "/");
+    let cookie = header_str(&resp, header::SET_COOKIE);
+    assert!(cookie.starts_with("group=5;"), "{cookie}");
+    assert!(cookie.contains("SameSite=Lax"), "{cookie}");
+
+    let resp = get(state_with(grouped()), "/?group=all&month=2027-02").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_str(&resp, header::LOCATION), "/?month=2027-02");
+    assert!(header_str(&resp, header::SET_COOKIE).contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn invalid_group_param_is_ignored() {
+    for bad in ["/?group=abc", "/?group=0", "/?group=-1", "/?group=256"] {
+        let resp = get(state_with(grouped()), bad).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{bad}");
+        assert!(resp.headers().get(header::SET_COOKIE).is_none(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn group_cookie_filters_list() {
+    let html = get_with_cookie(grouped(), "/", "view=list; group=6").await;
+    assert!(html.contains("SO 1 (GRUPY 5-8)"), "{html}");
+    assert!(html.contains("Analiza wspólna"));
+    assert!(!html.contains("SO 1 (GRUPY 1-4)"));
+    assert!(html.contains("Grupa 6"));
+    assert!(html.contains("/calendar.ics?group=6"));
+}
+
+#[tokio::test]
+async fn group_selector_lists_groups_up_to_max() {
+    let html = body(get(state_with(grouped()), "/").await).await;
+    assert!(html.contains(r#"class="groups""#), "{html}");
+    assert!(html.contains(r#"href="/?group=8""#));
+    assert!(!html.contains(r#"href="/?group=9""#));
+    assert!(html.contains(r#"href="/?group=all" aria-current="true""#));
+    assert!(!html.contains("Grupa "));
+}
+
+#[tokio::test]
+async fn stale_group_cookie_still_offers_reset() {
+    let html = get_with_cookie(grouped(), "/", "group=12").await;
+    assert!(
+        html.contains(r#"href="/?group=12" aria-current="true""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"href="/?group=all""#));
+    assert!(html.contains("Analiza wspólna"));
+}
+
+#[tokio::test]
+async fn group_selector_hidden_without_grouped_events() {
+    let html = body(get(state_with(seeded()), "/").await).await;
+    assert!(!html.contains(r#"class="groups""#));
+}
+
+#[tokio::test]
+async fn feed_filters_by_group() {
+    let all = body(get(state_with(grouped()), "/calendar.ics").await).await;
+    assert!(all.contains("GRUPY 1-4") && all.contains("GRUPY 5-8"));
+    let g2 = body(get(state_with(grouped()), "/calendar.ics?group=2").await).await;
+    assert!(g2.contains("GRUPY 1-4"));
+    assert!(!g2.contains("GRUPY 5-8"));
+    assert!(g2.contains("Analiza wsp"));
+}
