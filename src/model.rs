@@ -3,6 +3,8 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::groups::GroupRange;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GoogleEvent {
     pub uid: String,
@@ -37,6 +39,13 @@ pub struct Note {
     pub id: i64,
     pub google_uid: String,
     pub text: String,
+}
+
+/// Manual group assignment for a Google event; `groups: None` means "for everyone".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupOverride {
+    pub google_uid: String,
+    pub groups: Option<GroupRange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

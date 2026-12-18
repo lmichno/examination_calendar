@@ -7,9 +7,10 @@ use std::time::Duration;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, Row, params};
 
+use crate::groups::GroupRange;
 use crate::model::{
-    Announcement, ExtraEvent, GoogleEvent, Level, Link, NewAnnouncement, NewExtraEvent, Note,
-    SyncState,
+    Announcement, ExtraEvent, GoogleEvent, GroupOverride, Level, Link, NewAnnouncement,
+    NewExtraEvent, Note, SyncState,
 };
 
 #[derive(thiserror::Error, Debug)]
@@ -26,7 +27,8 @@ pub type SharedDb = Arc<Mutex<Db>>;
 
 /// Migrations indexed by `PRAGMA user_version`: entry `i` upgrades version `i` to `i + 1`.
 /// Times are RFC3339 UTC TEXT (fixed format, so they sort lexicographically).
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE google_events (
     uid           TEXT NOT NULL,
     recurrence_id TEXT NOT NULL DEFAULT '',
@@ -80,7 +82,15 @@ CREATE TABLE sync_state (
     last_error_at   TEXT
 );
 INSERT INTO sync_state (id) VALUES (1);
-"#];
+"#,
+    r#"
+-- groups: 'all' (for everyone despite a title marker) or a GroupRange like '5-8' / '3'.
+CREATE TABLE group_overrides (
+    google_uid TEXT PRIMARY KEY,
+    groups     TEXT NOT NULL
+);
+"#,
+];
 
 fn ts(dt: &DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -379,6 +389,55 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // --- group overrides ---
+
+    /// `None` = the event is for everyone, whatever its title says.
+    pub fn set_group_override(&self, google_uid: &str, groups: Option<GroupRange>) -> Result<()> {
+        let value = groups.map_or_else(|| "all".to_string(), |g| g.to_string());
+        self.conn.execute(
+            "INSERT INTO group_overrides (google_uid, groups) VALUES (?1, ?2)
+             ON CONFLICT (google_uid) DO UPDATE SET groups = excluded.groups",
+            params![google_uid, value],
+        )?;
+        Ok(())
+    }
+
+    /// Whether an override existed.
+    pub fn delete_group_override(&self, google_uid: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM group_overrides WHERE google_uid = ?1",
+            params![google_uid],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn group_overrides(&self) -> Result<Vec<GroupOverride>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT google_uid, groups FROM group_overrides ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| {
+            let raw: String = r.get(1)?;
+            let groups = if raw == "all" {
+                None
+            } else {
+                Some(GroupRange::parse_spec(&raw).ok_or_else(|| {
+                    conv_err(
+                        1,
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("bad groups {raw:?}"),
+                        ),
+                    )
+                })?)
+            };
+            Ok(GroupOverride {
+                google_uid: r.get(0)?,
+                groups,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // --- announcements ---
 
     pub fn add_announcement(&self, a: &NewAnnouncement) -> Result<i64> {
@@ -524,6 +583,28 @@ mod tests {
         db.conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn group_override_upsert_and_delete() {
+        use crate::groups::GroupRange;
+        let db = Db::open_in_memory().unwrap();
+        db.set_group_override("u1", Some(GroupRange { from: 5, to: 8 }))
+            .unwrap();
+        db.set_group_override("u1", None).unwrap();
+        let all = db.group_overrides().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].google_uid, "u1");
+        assert_eq!(all[0].groups, None);
+        db.set_group_override("u2", Some(GroupRange { from: 3, to: 3 }))
+            .unwrap();
+        assert_eq!(
+            db.group_overrides().unwrap()[1].groups,
+            Some(GroupRange { from: 3, to: 3 })
+        );
+        assert!(db.delete_group_override("u1").unwrap());
+        assert!(!db.delete_group_override("u1").unwrap());
+        assert_eq!(db.group_overrides().unwrap().len(), 1);
     }
 
     #[test]
