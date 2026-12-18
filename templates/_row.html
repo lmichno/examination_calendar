@@ -1,0 +1,2 @@
+{% macro row(e) %}<li{% if e.extra %} class="x"{% endif %}><time datetime="{{ e.iso_date }}"><span>{{ e.dow }}</span>{{ e.day }}</time><div><h3>{{ e.title }}{% if e.extra %} <span class="tag">dodatkowe</span>{% endif %}</h3><p class="m">{{ e.meta }}</p>{% if !e.desc.is_empty() %}<p class="d">{{ e.desc }}</p>{% endif %}{% for n in e.notes %}<p class="n">{{ n }}</p>{% endfor %}</div></li>
+{% endmacro %}

@@ -1,9 +1,11 @@
+{% import "_row.html" as r %}
 <section class="view-month" aria-labelledby="mt">
 <div class="mhead">
 <a class="btn" href="/?month={{ month.prev }}" aria-label="Poprzedni miesiąc">‹</a>
 <h2 id="mt">{{ month.title }}</h2>
-<a class="btn" href="/?month={{ month.next }}" aria-label="Następny miesiąc">›</a>
+<a class="btn" href="/?month={{ month.next }}" aria-label="{{ month.next_label }}">›{% if month.next_count > 0 %}<span class="badge">{{ month.next_count }}</span>{% endif %}</a>
 </div>
+{% if let Some(h) = month.empty_hint %}<p class="hint">Brak kolejnych egzaminów w tym miesiącu · najbliższy: <a href="/?month={{ h.month }}">{{ h.date }}</a></p>{% endif %}
 <table class="grid">
 <thead><tr>{% for d in days %}<th scope="col">{{ d }}</th>{% endfor %}</tr></thead>
 <tbody>
@@ -16,4 +18,8 @@
 {%- endfor %}
 </tbody>
 </table>
+{% if !both %}{% if month.entries.is_empty() %}{% if month.empty_hint.is_none() %}<p class="mlist empty">Brak terminów w tym miesiącu.</p>{% endif %}{% else %}
+<ol class="mlist">
+{% for e in month.entries %}{% call r::row(e) %}{% endcall %}{% endfor -%}
+</ol>{% endif %}{% endif %}
 </section>

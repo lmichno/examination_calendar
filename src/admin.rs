@@ -10,7 +10,10 @@ use serde::Serialize;
 
 use crate::agenda::{self, Entry};
 use crate::config::Config;
-use crate::model::{Announcement, GoogleEvent, Level, Link, NewAnnouncement, NewExtraEvent, Note};
+use crate::groups::{GroupRange, GroupsSource};
+use crate::model::{
+    Announcement, GoogleEvent, GroupOverride, Level, Link, NewAnnouncement, NewExtraEvent, Note,
+};
 use crate::store::{Db, StoreError};
 use crate::sync::{Metrics, SyncOutcome, Syncer};
 
@@ -73,6 +76,9 @@ pub enum AdminCmd {
     /// Notes attached to Google events
     #[command(subcommand)]
     Note(NoteCmd),
+    /// Override the student groups of a Google event (default: parsed from its title)
+    #[command(subcommand)]
+    Group(GroupCmd),
     /// Own events
     #[command(subcommand)]
     Event(EventCmd),
@@ -90,6 +96,14 @@ pub enum AdminCmd {
     },
     /// Write a consistent copy of the database
     Backup { path: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GroupCmd {
+    /// Groups: a number, a range a-b, or "all" (for everyone despite the title)
+    Set { uid: String, groups: String },
+    /// Drop the override; groups come from the title again
+    Rm { uid: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -282,8 +296,32 @@ struct ListOut<'a> {
     entries: &'a [Entry],
     notes: &'a [Note],
     orphans: &'a [&'a Note],
+    group_overrides: &'a [GroupOverride],
+    orphan_overrides: &'a [&'a GroupOverride],
     announcements: &'a [Announcement],
     links: &'a [Link],
+}
+
+#[derive(Serialize)]
+struct GoogleOut<'a> {
+    #[serde(flatten)]
+    event: &'a GoogleEvent,
+    groups: Option<GroupRange>,
+    groups_source: Option<GroupsSource>,
+}
+
+/// " gr. 5-8", " gr. 5-8 (ręcznie)", " wszyscy (ręcznie)" or "".
+fn fmt_groups(groups: Option<GroupRange>, source: Option<GroupsSource>) -> String {
+    let manual = if source == Some(GroupsSource::Override) {
+        " (ręcznie)"
+    } else {
+        ""
+    };
+    match (groups, source) {
+        (Some(g), _) => format!("  gr. {g}{manual}"),
+        (None, Some(GroupsSource::Override)) => "  wszyscy (ręcznie)".to_string(),
+        (None, _) => String::new(),
+    }
 }
 
 fn print_json<T: Serialize>(v: &T) -> Res<()> {
@@ -326,6 +364,7 @@ pub fn run(cmd: AdminCmd, cfg: &Config, now: DateTime<Utc>) -> Res<()> {
         AdminCmd::List { all, json } => list(&db, tz, now, all, json),
         AdminCmd::Google { from, json } => google(&db, tz, now, from, json),
         AdminCmd::Note(c) => note(&db, c),
+        AdminCmd::Group(c) => group(&db, c),
         AdminCmd::Event(c) => event(&db, tz, c),
         AdminCmd::Announce(c) => announce(&db, tz, c),
         AdminCmd::Link(c) => link(&db, c),
@@ -347,17 +386,21 @@ fn list(db: &Db, tz: Tz, now: DateTime<Utc>, all: bool, json: bool) -> Res<()> {
     let notes = db.notes()?;
     let announcements = db.announcements()?;
     let links = db.links()?;
-    let mut entries = agenda::merge(&google, &extras, &notes);
+    let overrides = db.group_overrides()?;
+    let mut entries = agenda::merge(&google, &extras, &notes, &overrides);
     if !all {
         let from = today_start(now, tz)?;
         entries.retain(|e| e.effective_end(tz) > from);
     }
     let orphans = agenda::orphan_notes(&notes, &google);
+    let orphan_overrides = agenda::orphan_overrides(&overrides, &google);
     if json {
         return print_json(&ListOut {
             entries: &entries,
             notes: &notes,
             orphans: &orphans,
+            group_overrides: &overrides,
+            orphan_overrides: &orphan_overrides,
             announcements: &announcements,
             links: &links,
         });
@@ -370,10 +413,11 @@ fn list(db: &Db, tz: Tz, now: DateTime<Utc>, all: bool, json: bool) -> Res<()> {
             .as_deref()
             .map_or(String::new(), |l| format!(" @ {l}"));
         println!(
-            "  {}  {}{}  [{}]",
+            "  {}  {}{}{}  [{}]",
             fmt_when(e.starts_at, e.all_day, tz),
             e.title,
             place,
+            fmt_groups(e.groups, e.groups_source),
             e.key
         );
     }
@@ -385,6 +429,21 @@ fn list(db: &Db, tz: Tz, now: DateTime<Utc>, all: bool, json: bool) -> Res<()> {
             ""
         };
         println!("  #{} {}: {}{}", n.id, n.google_uid, n.text, marker);
+    }
+    println!("Grupy ustawione ręcznie ({}):", overrides.len());
+    for o in &overrides {
+        let marker = if orphan_overrides
+            .iter()
+            .any(|x| x.google_uid == o.google_uid)
+        {
+            " [osierocony]"
+        } else {
+            ""
+        };
+        let groups = o
+            .groups
+            .map_or_else(|| "wszyscy".to_string(), |g| g.to_string());
+        println!("  {}: {}{}", o.google_uid, groups, marker);
     }
     println!("Ogłoszenia ({}):", announcements.len());
     for a in &announcements {
@@ -415,24 +474,71 @@ fn google(db: &Db, tz: Tz, now: DateTime<Utc>, from: Option<String>, json: bool)
         .filter(|e| agenda::effective_end(e.starts_at, e.ends_at, e.all_day, tz) > from)
         .collect();
     events.sort_by_key(|e| e.starts_at);
+    let overrides = db.group_overrides()?;
+    let out: Vec<GoogleOut> = events
+        .iter()
+        .map(|event| {
+            let (groups, groups_source) = agenda::effective_groups(event, &overrides);
+            GoogleOut {
+                event,
+                groups,
+                groups_source,
+            }
+        })
+        .collect();
     if json {
-        return print_json(&events);
+        return print_json(&out);
     }
     if events.is_empty() {
         println!("Brak terminów z Google od wskazanej daty.");
     }
-    for e in &events {
+    for GoogleOut {
+        event: e,
+        groups,
+        groups_source,
+    } in &out
+    {
         let rec = e
             .recurrence_id
             .as_deref()
             .map_or(String::new(), |r| format!("#{r}"));
         println!(
-            "{}  {}  uid: {}{}",
+            "{}  {}{}  uid: {}{}",
             fmt_when(e.starts_at, e.all_day, tz),
             e.title,
+            fmt_groups(*groups, *groups_source),
             e.uid,
             rec
         );
+    }
+    Ok(())
+}
+
+fn group(db: &Db, c: GroupCmd) -> Res<()> {
+    match c {
+        GroupCmd::Set { uid, groups } => {
+            if !db.google_events()?.iter().any(|g| g.uid == uid) {
+                return invalid(format!(
+                    "Nie ma terminu z Google o UID {uid:?}. Sprawdź UID: terminy admin google"
+                ));
+            }
+            let parsed = if groups == "all" {
+                None
+            } else {
+                match GroupRange::parse_spec(&groups) {
+                    Some(g) => Some(g),
+                    None => return invalid("Grupy: liczba, zakres a-b albo all"),
+                }
+            };
+            db.set_group_override(&uid, parsed)?;
+            println!("Ustawiono grupy dla {uid}: {groups}");
+        }
+        GroupCmd::Rm { uid } => {
+            if !db.delete_group_override(&uid)? {
+                return invalid(format!("Brak nadpisania grup dla UID {uid:?}"));
+            }
+            println!("Usunięto nadpisanie grup dla {uid}");
+        }
     }
     Ok(())
 }

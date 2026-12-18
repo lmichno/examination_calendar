@@ -31,6 +31,7 @@ Komendy idą przez wrapper z vps-iac (`docker exec -i terminy-prod-app-1 terminy
 ssh vps 'sudo terminy list --json'                       # zawsze najpierw: zobacz stan
 ssh vps 'sudo terminy google --from 2027-01-01 --json'   # UID zdarzeń Google
 ssh vps 'sudo terminy note add <uid> "<tekst>"'
+ssh vps 'sudo terminy group set <uid> 5-8'               # grupy, gdy tytuł w Google ich nie oddaje (all = wszyscy)
 ssh vps 'sudo terminy backup /data/manual-<YYYY-MM-DD>.db'  # przed hurtowymi zmianami
 ```
 

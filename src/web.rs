@@ -16,7 +16,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::agenda::{self, Entry, Source};
 use crate::config::Config;
-use crate::model::{Announcement, ExtraEvent, GoogleEvent, Link, Note, SyncState};
+use crate::model::{Announcement, ExtraEvent, GoogleEvent, GroupOverride, Link, Note, SyncState};
 use crate::store::{Db, SharedDb};
 use crate::sync;
 
@@ -73,6 +73,7 @@ struct Snapshot {
     google: Vec<GoogleEvent>,
     extras: Vec<ExtraEvent>,
     notes: Vec<Note>,
+    overrides: Vec<GroupOverride>,
     announcements: Vec<Announcement>,
     links: Vec<Link>,
     sync: SyncState,
@@ -91,6 +92,7 @@ fn snapshot(db: &SharedDb) -> Result<Snapshot, Response> {
             google: db.google_events()?,
             extras: db.extra_events()?,
             notes: db.notes()?,
+            overrides: db.group_overrides()?,
             announcements: db.announcements()?,
             links: db.links()?,
             sync: db.sync_state()?,
@@ -135,15 +137,51 @@ fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-fn cookie_view(headers: &HeaderMap) -> Option<View> {
+fn cookie_value<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == "view")
-        .and_then(|(_, v)| View::parse(v))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
+}
+
+fn cookie_view(headers: &HeaderMap) -> Option<View> {
+    cookie_value(headers, "view").and_then(View::parse)
+}
+
+/// Group number 1..=MAX_GROUP (digits only, no sign).
+fn parse_group(s: &str) -> Option<u8> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse()
+        .ok()
+        .filter(|&g| (1..=crate::groups::MAX_GROUP).contains(&g))
+}
+
+fn cookie_group(headers: &HeaderMap) -> Option<u8> {
+    cookie_value(headers, "group").and_then(parse_group)
+}
+
+/// `?group=` value: a group, or `all` to clear the choice.
+enum GroupParam {
+    All,
+    One(u8),
+}
+
+fn group_param(query: Option<&str>) -> Option<GroupParam> {
+    match query_param(query, "group")? {
+        "all" => Some(GroupParam::All),
+        s => parse_group(s).map(GroupParam::One),
+    }
+}
+
+struct GroupChip {
+    n: u8,
+    active: bool,
 }
 
 /// Strict `YYYY-MM`; anything else is ignored.
@@ -185,6 +223,31 @@ struct MonthView {
     prev: String,
     next: String,
     weeks: Vec<Vec<DayView>>,
+    /// Entries in the next month (after the group filter); 0 = no badge.
+    next_count: usize,
+    /// aria-label of the "next" button.
+    next_label: String,
+    empty_hint: Option<EmptyHint>,
+    /// Entries starting in this month, for the narrow-screen list.
+    entries: Vec<EntryView>,
+}
+
+/// Shown when the current month has nothing left: link to the next entry's month.
+struct EmptyHint {
+    /// "20 lutego"
+    date: String,
+    /// "YYYY-MM"
+    month: String,
+}
+
+/// "1 termin", "2 terminy", "5 terminów", "12 terminów", "22 terminy".
+fn terms(n: usize) -> String {
+    let word = match (n % 10, n % 100) {
+        _ if n == 1 => "termin",
+        (2..=4, r) if !(12..=14).contains(&r) => "terminy",
+        _ => "terminów",
+    };
+    format!("{n} {word}")
 }
 
 struct BannerView {
@@ -216,6 +279,12 @@ struct IndexPage {
     links: Vec<LinkView>,
     updated: String,
     stale: bool,
+    /// "" or "&month=YYYY-MM" (a validated month from the URL), kept by the view switch.
+    month_q: String,
+    /// Selected group, if any.
+    group: Option<u8>,
+    /// Empty = no selector.
+    groups: Vec<GroupChip>,
 }
 
 /// Last local calendar day the entry covers (ends are exclusive).
@@ -310,21 +379,35 @@ async fn index(
     headers: HeaderMap,
 ) -> Response {
     let query = query.as_deref();
+    let mut cookies: Vec<String> = Vec::new();
     if let Some(view) = query_param(query, "view").and_then(View::parse) {
-        let cookie = format!(
+        cookies.push(format!(
             "view={}; Max-Age={VIEW_COOKIE_MAX_AGE}; Path=/; SameSite=Lax; HttpOnly",
             view.as_str()
-        );
+        ));
+    }
+    match group_param(query) {
+        Some(GroupParam::One(g)) => cookies.push(format!(
+            "group={g}; Max-Age={VIEW_COOKIE_MAX_AGE}; Path=/; SameSite=Lax; HttpOnly"
+        )),
+        Some(GroupParam::All) => {
+            cookies.push("group=; Max-Age=0; Path=/; SameSite=Lax; HttpOnly".to_string())
+        }
+        None => {}
+    }
+    if !cookies.is_empty() {
         // Only a validated month is echoed back, so the target stays a fixed-shape local path.
         let location = match query_param(query, "month").and_then(parse_month) {
             Some((y, m)) => format!("/?month={y:04}-{m:02}"),
             None => "/".to_string(),
         };
-        return (
-            StatusCode::SEE_OTHER,
-            [(header::LOCATION, location), (header::SET_COOKIE, cookie)],
-        )
-            .into_response();
+        let mut resp = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
+        for c in cookies {
+            if let Ok(v) = HeaderValue::from_str(&c) {
+                resp.headers_mut().append(header::SET_COOKIE, v);
+            }
+        }
+        return resp;
     }
 
     let now = (st.clock)();
@@ -334,13 +417,40 @@ async fn index(
         Err(resp) => return resp,
     };
 
-    let entries = agenda::merge(&data.google, &data.extras, &data.notes);
+    let all = agenda::merge(&data.google, &data.extras, &data.notes, &data.overrides);
+    let group = cookie_group(&headers);
+    let top = agenda::max_group(&all, now, tz).max(group);
+    let groups = (1..=top.unwrap_or(0))
+        .map(|n| GroupChip {
+            n,
+            active: group == Some(n),
+        })
+        .collect();
+    let entries = agenda::filter_group(all, group);
     let list = agenda::list_view(&entries, now, tz);
     let today = now.with_timezone(&tz).date_naive();
-    let (year, month) = query_param(query, "month")
-        .and_then(parse_month)
-        .unwrap_or((today.year(), today.month()));
+    let month_arg = query_param(query, "month").and_then(parse_month);
+    let (year, month) = month_arg.unwrap_or((today.year(), today.month()));
     let grid = agenda::month_grid(&entries, year, month, now, tz);
+    let next_count =
+        parse_month(&grid.next).map_or(0, |(y, m)| agenda::count_in_month(&entries, y, m, tz));
+    let is_current = (grid.year, grid.month) == (today.year(), today.month());
+    let empty_hint =
+        if is_current && !agenda::has_upcoming_in_month(&entries, grid.year, grid.month, now, tz) {
+            agenda::next_upcoming(&entries, now).map(|e| {
+                let d = e.starts_at.with_timezone(&tz).date_naive();
+                EmptyHint {
+                    date: agenda::day_genitive(d),
+                    month: format!("{:04}-{:02}", d.year(), d.month()),
+                }
+            })
+        } else {
+            None
+        };
+    let month_entries = agenda::entries_in_month(&entries, grid.year, grid.month, tz)
+        .iter()
+        .map(|e| entry_view(e, now, tz, e.effective_end(tz) <= now))
+        .collect();
 
     let cookie = cookie_view(&headers);
     let stale = data
@@ -348,6 +458,7 @@ async fn index(
         .last_success_at
         .is_none_or(|t| now - t > Duration::hours(STALE_AFTER_HOURS));
     let authority = public_authority(&st.cfg);
+    let feed_q = group.map_or(String::new(), |g| format!("?group={g}"));
 
     let page = IndexPage {
         title: st.cfg.site_title.clone(),
@@ -401,10 +512,18 @@ async fn index(
                         .collect()
                 })
                 .collect(),
+            next_count,
+            next_label: if next_count == 0 {
+                "Następny miesiąc".to_string()
+            } else {
+                format!("Następny miesiąc, {}", terms(next_count))
+            },
+            empty_hint,
+            entries: month_entries,
         },
         days: DAYS,
-        webcal: format!("webcal://{authority}/calendar.ics"),
-        feed_url: format!("{}/calendar.ics", st.cfg.public_url),
+        webcal: format!("webcal://{authority}/calendar.ics{feed_q}"),
+        feed_url: format!("{}/calendar.ics{feed_q}", st.cfg.public_url),
         links: data
             .links
             .into_iter()
@@ -419,6 +538,9 @@ async fn index(
             |t| t.with_timezone(&tz).format("%d.%m.%Y %H:%M").to_string(),
         ),
         stale,
+        month_q: month_arg.map_or(String::new(), |(y, m)| format!("&month={y:04}-{m:02}")),
+        group,
+        groups,
     };
     match page.render() {
         Ok(html) => html_response(html, "max-age=60", true),
@@ -431,13 +553,20 @@ async fn index(
 
 // --- other routes ---
 
-async fn calendar_ics(State(st): State<AppState>) -> Response {
+async fn calendar_ics(State(st): State<AppState>, RawQuery(query): RawQuery) -> Response {
     let now = (st.clock)();
     let data = match snapshot(&st.db) {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let entries = agenda::merge(&data.google, &data.extras, &data.notes);
+    let group = match group_param(query.as_deref()) {
+        Some(GroupParam::One(g)) => Some(g),
+        _ => None,
+    };
+    let entries = agenda::filter_group(
+        agenda::merge(&data.google, &data.extras, &data.notes, &data.overrides),
+        group,
+    );
     let host = public_authority(&st.cfg)
         .split('/')
         .next()
@@ -547,6 +676,22 @@ mod tests {
             "2027-13", "2027-00", "2027-1", "27-01", "2027_01", "+027-01", "abcd-ef", "",
         ] {
             assert_eq!(parse_month(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn terms_uses_polish_plural() {
+        for (n, want) in [
+            (1, "1 termin"),
+            (2, "2 terminy"),
+            (4, "4 terminy"),
+            (5, "5 terminów"),
+            (12, "12 terminów"),
+            (14, "14 terminów"),
+            (22, "22 terminy"),
+            (25, "25 terminów"),
+        ] {
+            assert_eq!(terms(n), want);
         }
     }
 
