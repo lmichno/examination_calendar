@@ -1,6 +1,6 @@
 //! Pure presentation logic: merge, announcements, countdown, list and month views.
 
-use crate::groups::{GroupRange, parse_title};
+use crate::groups::{GroupRange, GroupsSource, parse_title};
 use crate::model::{Announcement, ExtraEvent, GoogleEvent, GroupOverride, Note};
 use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -26,6 +26,8 @@ pub struct Entry {
     pub notes: Vec<String>,
     /// Groups the entry is for; `None` = everyone.
     pub groups: Option<GroupRange>,
+    /// `None` when there are no groups and no override.
+    pub groups_source: Option<GroupsSource>,
 }
 
 /// End used for "upcoming" and for intersecting grid days (exclusive).
@@ -112,6 +114,20 @@ fn sort_entries(v: &mut [Entry]) {
     });
 }
 
+/// Override for the event's UID if there is one, else the title marker.
+pub fn effective_groups(
+    g: &GoogleEvent,
+    overrides: &[GroupOverride],
+) -> (Option<GroupRange>, Option<GroupsSource>) {
+    match overrides.iter().find(|o| o.google_uid == g.uid) {
+        Some(o) => (o.groups, Some(GroupsSource::Override)),
+        None => {
+            let groups = parse_title(&g.title);
+            (groups, groups.map(|_| GroupsSource::Title))
+        }
+    }
+}
+
 /// Google entries take groups from a manual override when there is one, else from the title.
 pub fn merge(
     google: &[GoogleEvent],
@@ -125,6 +141,7 @@ pub fn merge(
             None => g.uid.clone(),
             Some(rid) => format!("{}#{rid}", g.uid),
         };
+        let (groups, groups_source) = effective_groups(g, overrides);
         out.push(Entry {
             source: Source::Google,
             key,
@@ -139,10 +156,8 @@ pub fn merge(
                 .filter(|n| n.google_uid == g.uid)
                 .map(|n| n.text.clone())
                 .collect(),
-            groups: overrides
-                .iter()
-                .find(|o| o.google_uid == g.uid)
-                .map_or_else(|| parse_title(&g.title), |o| o.groups),
+            groups,
+            groups_source,
         });
     }
     for e in extras {
@@ -157,6 +172,7 @@ pub fn merge(
             description: e.data.description.clone(),
             notes: Vec::new(),
             groups: parse_title(&e.data.title),
+            groups_source: parse_title(&e.data.title).map(|_| GroupsSource::Title),
         });
     }
     sort_entries(&mut out);

@@ -145,6 +145,7 @@ mod tests {
             description: None,
             notes: vec![],
             groups: None,
+            groups_source: None,
         }
     }
 

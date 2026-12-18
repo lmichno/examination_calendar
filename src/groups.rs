@@ -1,10 +1,10 @@
 //! Student groups: parsing "GRUPY 5-8" / "gr. 3" markers out of event titles.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::fmt;
 
-/// Inclusive range of group numbers, `from <= to`, both >= 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Inclusive range of group numbers, `from <= to`, both >= 1. Serializes as `"5-8"` / `"3"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupRange {
     pub from: u8,
     pub to: u8,
@@ -29,6 +29,20 @@ impl GroupRange {
             _ => None,
         }
     }
+}
+
+impl Serialize for GroupRange {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+/// Where an entry's groups came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupsSource {
+    Title,
+    Override,
 }
 
 impl fmt::Display for GroupRange {

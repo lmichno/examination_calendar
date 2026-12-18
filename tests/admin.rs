@@ -44,13 +44,19 @@ impl Env {
     }
 
     fn seed_google(&self, uids: &[&str]) {
+        let titled: Vec<(&str, String)> =
+            uids.iter().map(|u| (*u, format!("Google {u}"))).collect();
+        self.seed_google_titled(&titled);
+    }
+
+    fn seed_google_titled(&self, events: &[(&str, String)]) {
         let mut db = Db::open(&self.db_path()).unwrap();
-        let events: Vec<GoogleEvent> = uids
+        let events: Vec<GoogleEvent> = events
             .iter()
-            .map(|u| GoogleEvent {
+            .map(|(u, title)| GoogleEvent {
                 uid: u.to_string(),
                 recurrence_id: None,
-                title: format!("Google {u}"),
+                title: title.clone(),
                 starts_at: Utc.with_ymd_and_hms(2030, 1, 15, 9, 0, 0).unwrap(),
                 ends_at: None,
                 all_day: false,
@@ -511,4 +517,60 @@ async fn sync_refuses_empty_feed_unless_allowed() {
         .stdout(predicate::str::contains("pominięto: 0"));
     let list = e.json(&["google", "--json", "--from", "2000-01-01"]);
     assert!(list.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn group_set_and_rm_roundtrip() {
+    let e = Env::new();
+    e.seed_google_titled(&[("u1", "SO 1 (GRUPY 5-8)".to_string())]);
+    let g = |e: &Env| e.json(&["google", "--from", "2030-01-01", "--json"])[0].clone();
+    let v = g(&e);
+    assert_eq!(v["groups"], "5-8");
+    assert_eq!(v["groups_source"], "title");
+
+    e.admin(&["group", "set", "u1", "all"]).success();
+    let v = g(&e);
+    assert_eq!(v["groups"], Value::Null);
+    assert_eq!(v["groups_source"], "override");
+    let l = e.json(&["list", "--all", "--json"]);
+    assert_eq!(l["entries"][0]["groups"], Value::Null);
+    assert_eq!(l["entries"][0]["groups_source"], "override");
+
+    e.admin(&["group", "set", "u1", "2-3"]).success();
+    assert_eq!(g(&e)["groups"], "2-3");
+    e.admin(&["group", "rm", "u1"]).success();
+    let v = g(&e);
+    assert_eq!(v["groups"], "5-8");
+    assert_eq!(v["groups_source"], "title");
+    e.admin(&["list", "--all"])
+        .success()
+        .stdout(predicate::str::contains("gr. 5-8"));
+}
+
+#[test]
+fn group_set_rejects_unknown_uid_and_bad_spec() {
+    let e = Env::new();
+    e.seed_google(&["u1"]);
+    e.admin(&["group", "set", "nope", "3"])
+        .failure()
+        .stderr(predicate::str::contains("UID"));
+    e.admin(&["group", "set", "u1", "8-5"])
+        .failure()
+        .stderr(predicate::str::contains("Grupy:"));
+    e.admin(&["group", "rm", "u1"])
+        .failure()
+        .stderr(predicate::str::contains("Brak nadpisania grup"));
+}
+
+#[test]
+fn orphan_group_override_is_listed() {
+    let e = Env::new();
+    e.seed_google(&["u1"]);
+    e.admin(&["group", "set", "u1", "3"]).success();
+    e.seed_google(&["other"]);
+    let l = e.json(&["list", "--all", "--json"]);
+    assert_eq!(l["orphan_overrides"][0]["google_uid"], "u1");
+    e.admin(&["list"])
+        .success()
+        .stdout(predicate::str::contains("u1: 3 [osierocony]"));
 }

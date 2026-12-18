@@ -41,6 +41,8 @@ Działa na tej samej bazie co serwer (WAL, można równolegle z `serve`):
 terminy admin list [--all] [--json]    # nadchodzące terminy, dopiski, ogłoszenia, linki
 terminy admin google [--from DATA]     # zdarzenia z Google (UID do dopisku)
 terminy admin note add|edit|rm         # dopiski do zdarzeń Google
+terminy admin group set <uid> 5-8|3|all # grupy zdarzenia Google (domyślnie z tytułu)
+terminy admin group rm <uid>           # wróć do grup z tytułu
 terminy admin event add|edit|rm        # własne terminy
 terminy admin announce ...             # ogłoszenia na górze strony
 terminy admin link ...                 # przydatne linki
@@ -51,6 +53,10 @@ terminy admin backup <ścieżka>         # spójna kopia bazy
 Pusty kanał (0 zdarzeń) przy niepustej bazie to błąd: synchronizacja nic nie zmienia, zapisuje `last_error`
 („feed is empty, previously N events”) i zlicza błąd w metrykach, a po zwykłym progu pojawia się baner o
 nieaktualnych danych. Świadome wyczyszczenie zdarzeń Google: `terminy admin sync --allow-empty`.
+
+Grupy: tytuł z „GRUPY 5-8”, „GRUPA 3”, „gr. 2-4” albo „gr. 3” przypisuje termin do grup (wielkość liter
+bez znaczenia); bez oznaczenia termin jest dla wszystkich. Gdy tytuł się myli, `group set` nadpisuje grupy
+dla UID, `all` = dla wszystkich. Student wybiera grupę na stronie, a link do subskrypcji ją zawiera.
 
 Szczegóły: `terminy admin <komenda> --help`. Na produkcji wrapper `sudo terminy <komenda>` (patrz `CLAUDE.md`).
 
